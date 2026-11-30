@@ -37,10 +37,11 @@ class AudioVisualizer {
     _requested = true;
     try {
       final status = await Permission.microphone.request();
-      if (!status.isGranted) {
-        available.value = false;
+      if (!status.isGranted || _consumers == 0) {
+        if (!status.isGranted) available.value = false;
         // Разрешение может быть выдано позже (или пользователь вернётся из
-        // настроек) — снимаем защёлку, чтобы можно было попробовать снова.
+        // настроек), а потребители могли закрыть экран до ответа — снимаем
+        // защёлку, чтобы не открывать поток без активных виджетов.
         _requested = false;
         return;
       }
@@ -53,6 +54,7 @@ class AudioVisualizer {
       );
     } catch (_) {
       available.value = false;
+      _requested = false;
     }
   }
 

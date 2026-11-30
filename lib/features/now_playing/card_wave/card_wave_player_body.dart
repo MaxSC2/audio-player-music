@@ -20,6 +20,9 @@ int cardWaveSwipeAction(double dx, double velocity) {
   return 0;
 }
 
+@visibleForTesting
+double cardWaveThrowTargetX(int direction) => direction > 0 ? -620 : 620;
+
 class CardWavePlayerBody extends StatefulWidget {
   const CardWavePlayerBody({super.key});
 
@@ -129,7 +132,7 @@ class _CardWavePlayerBodyState extends State<CardWavePlayerBody>
     if (_flying) return;
     setState(() => _flying = true);
     _runMotion(
-      direction > 0 ? 620 : -620,
+      cardWaveThrowTargetX(direction),
       onDone: () => unawaited(_afterThrow(direction)),
     );
   }

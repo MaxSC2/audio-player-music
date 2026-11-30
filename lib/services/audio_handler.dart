@@ -548,6 +548,38 @@ class PlayerAudioHandler extends BaseAudioHandler with SeekHandler {
 
   DateTime _lastPositionPublish = DateTime.fromMillisecondsSinceEpoch(0);
 
+  void _publishPlaybackState({bool? playingOverride}) {
+    final playing = playingOverride ?? player.playing;
+    final state = _state.copyWith(
+      playing: playing,
+      controls: _buildControls(playing),
+      systemActions: _systemActions,
+      androidCompactActionIndices: const [0, 1, 2],
+      processingState: _mapProcessing(player.processingState),
+      updatePosition: player.position,
+      bufferedPosition: player.bufferedPosition,
+      speed: player.speed,
+      repeatMode: _repeatServiceMode,
+      shuffleMode: _shuffleOn
+          ? AudioServiceShuffleMode.all
+          : AudioServiceShuffleMode.none,
+      queueIndex: player.currentIndex == null
+          ? null
+          : (player.currentIndex! >= 0 &&
+                  player.currentIndex! < _queueTracks.length
+              ? player.currentIndex
+              : null),
+    );
+    _log(
+      'PUBLISH playing=$playing processing=${state.processingState} '
+      'controls=[${_controlsSummary(state.controls)}] '
+      'sys=${state.systemActions.map((a) => a.name).join(',')} '
+      'repeat=${state.repeatMode} shuffle=${state.shuffleMode} '
+      'compact=${state.androidCompactActionIndices}',
+    );
+    playbackState.add(state);
+  }
+
   void _listen() {
     // ФИКС (перф): позиция публиковалась в playbackState на КАЖДОМ тике
     // just_audio (~5 Гц) — до 5 маршалингов в платформенный канал в секунду
@@ -561,39 +593,21 @@ class PlayerAudioHandler extends BaseAudioHandler with SeekHandler {
         _state.copyWith(
           updatePosition: p,
           bufferedPosition: player.bufferedPosition,
+          speed: player.speed,
         ),
       );
     });
 
     player.playingStream.listen((playing) {
-      final state = _state.copyWith(
-        playing: playing,
-        controls: _buildControls(playing),
-        systemActions: _systemActions,
-        androidCompactActionIndices: const [0, 1, 2],
-        processingState: _mapProcessing(player.processingState),
-        updatePosition: player.position,
-        bufferedPosition: player.bufferedPosition,
-        speed: player.speed,
-        repeatMode: _repeatServiceMode,
-        shuffleMode: _shuffleOn
-            ? AudioServiceShuffleMode.all
-            : AudioServiceShuffleMode.none,
-        queueIndex: player.currentIndex == null
-            ? null
-            : (player.currentIndex! >= 0 &&
-                    player.currentIndex! < _queueTracks.length
-                ? player.currentIndex
-                : null),
-      );
-      _log(
-        'PUBLISH playing=$playing processing=${state.processingState} '
-        'controls=[${_controlsSummary(state.controls)}] '
-        'sys=${state.systemActions.map((a) => a.name).join(',')} '
-        'repeat=${state.repeatMode} shuffle=${state.shuffleMode} '
-        'compact=${state.androidCompactActionIndices}',
-      );
-      playbackState.add(state);
+      _publishPlaybackState(playingOverride: playing);
+    });
+
+    player.processingStateStream.listen((_) {
+      _publishPlaybackState();
+    });
+
+    player.speedStream.listen((_) {
+      _publishPlaybackState();
     });
 
     player.currentIndexStream.listen((nativeIndex) {

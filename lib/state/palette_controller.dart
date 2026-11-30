@@ -227,7 +227,6 @@ class PaletteController extends ChangeNotifier {
 
     if (!_modeTouched && rescueMode is int) {
       _index = rescueMode;
-      if (_index < 0 || _index >= presets.length) _index = 0;
     }
     if (!_lightTouched && rescueLight is bool) {
       _light = rescueLight;
@@ -253,7 +252,6 @@ class PaletteController extends ChangeNotifier {
     if (!_modeTouched && rescueMode == null) {
       final saved = _prefs?.get(_modeKey);
       _index = saved is int ? saved : 0;
-      if (_index < 0 || _index >= presets.length) _index = 0;
     }
     if (!_lightTouched && rescueLight == null) {
       final saved = _prefs?.get(_themeKey);
@@ -275,6 +273,13 @@ class PaletteController extends ChangeNotifier {
           rescue?.set(_customKey, null);
         }
       }
+    }
+    // Preserve _index == -1 when a custom palette is loaded; clamp only invalid
+    // indices or a missing custom palette.
+    if (_index < -1 ||
+        _index >= presets.length ||
+        (_index == -1 && _custom == null)) {
+      _index = 0;
     }
     if (_modeTouched || _lightTouched) _persist();
     _apply();
