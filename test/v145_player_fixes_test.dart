@@ -16,6 +16,7 @@ class _MockAudioBackend {
   bool playing = false;
   double speed = 1.0;
   double volume = 1.0;
+  final volumes = <double>[];
 
   void handle(String name, Future<Object?> Function(MethodCall) callback) {
     final channel = MethodChannel(name);
@@ -107,6 +108,7 @@ class _MockAudioBackend {
         emitData();
       case 'setVolume':
         volume = (args['volume'] as num?)?.toDouble() ?? 1.0;
+        volumes.add(volume);
         emitData();
     }
     return <String, Object?>{};
@@ -246,6 +248,53 @@ void main() {
 
     expect(provider.currentTrack?.id, 1);
     expect(provider.sleepWaitingTrackEnd, isFalse);
+    expect(provider.sleepTimerActive, isFalse);
+    expect(provider.isPlaying, isFalse);
+    expect(backend.playing, isFalse);
+  });
+
+  test('sleepTimer untilTrackEnd fades before the boundary and restores volume after pause', () async {
+    await provider.playFromPlaylist([_track(1), _track(2)], 0);
+    await Future<void>.delayed(Duration.zero);
+
+    provider.setSleepTimer(0, fadeOut: true, untilTrackEnd: true);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(provider.sleepWaitingTrackEnd, isTrue);
+
+    // Move into the final four seconds of source 1. The fade must be applied
+    // before the player advances, not after track 2 has started.
+    backend.emit(positionMs: 176000);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(backend.volume, lessThan(1.0));
+    expect(backend.volumes.any((v) => v < 0.99), isTrue);
+
+    backend.index = 1;
+    backend.emit(positionMs: 0);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    expect(provider.isPlaying, isFalse);
+    expect(backend.playing, isFalse);
+    expect(backend.volume, closeTo(1.0, 0.001));
+  });
+
+  test('sleepTimerTracks counts each source transition and stops after N tracks', () async {
+    await provider.playFromPlaylist([_track(1), _track(2)], 0);
+    await Future<void>.delayed(Duration.zero);
+    provider.setSleepTimerTracks(2, fadeOut: false);
+
+    backend.index = 1;
+    backend.emit(positionMs: 0);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    expect(provider.sleepTracksRemaining, 1);
+    expect(provider.sleepTimerActive, isTrue);
+    expect(provider.isPlaying, isTrue);
+
+    // The final source has no next index, so completed remains the fallback.
+    backend.emit(processingState: 4);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(provider.sleepTracksRemaining, 0);
     expect(provider.sleepTimerActive, isFalse);
     expect(provider.isPlaying, isFalse);
     expect(backend.playing, isFalse);
