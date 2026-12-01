@@ -204,7 +204,7 @@ void main() {
     expect(notifications, greaterThan(beforeEmptyNotify));
   });
 
-  test('sleepTimer with untilTrackEnd waits for track completion', () async {
+  test('sleepTimer untilTrackEnd stops at the next source boundary', () async {
     await provider.playFromPlaylist([_track(1), _track(2)], 0);
     await Future<void>.delayed(Duration.zero);
     expect(provider.isPlaying, isTrue);
@@ -214,14 +214,60 @@ void main() {
 
     expect(provider.sleepWaitingTrackEnd, isTrue);
     expect(provider.sleepTimerActive, isTrue);
+
+    // The first source ends and the native concatenated player advances to
+    // track 2. ProcessingState remains ready because the playlist continues.
+    backend.index = 1;
+    backend.emit(positionMs: 0);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    expect(provider.currentTrack?.id, 2);
+    expect(provider.sleepWaitingTrackEnd, isFalse);
+    expect(provider.sleepTimerActive, isFalse);
+    expect(provider.isPlaying, isFalse);
+    expect(backend.playing, isFalse);
+  });
+
+  test('sleepTimer untilTrackEnd detects a LoopMode.one boundary', () async {
+    await provider.playFromPlaylist([_track(1), _track(2)], 0);
+    await provider.applyRepeatIndex(2);
+    await Future<void>.delayed(Duration.zero);
+
+    provider.setSleepTimer(0, fadeOut: false, untilTrackEnd: true);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(provider.sleepWaitingTrackEnd, isTrue);
+
+    // LoopMode.one keeps the same currentIndex. just_audio reports its
+    // end-and-restart as an autoAdvance position discontinuity.
+    backend.emit(positionMs: 170000);
+    await Future<void>.delayed(Duration.zero);
+    backend.emit(positionMs: 0);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    expect(provider.currentTrack?.id, 1);
+    expect(provider.sleepWaitingTrackEnd, isFalse);
+    expect(provider.sleepTimerActive, isFalse);
+    expect(provider.isPlaying, isFalse);
+    expect(backend.playing, isFalse);
+  });
+
+  test('sleepTimer untilTrackEnd also stops at the end of the final source', () async {
+    await provider.playFromPlaylist([_track(1)], 0);
+    await Future<void>.delayed(Duration.zero);
     expect(provider.isPlaying, isTrue);
 
-    backend.emit(processingState: 4); // ProcessingState.completed
+    provider.setSleepTimer(0, fadeOut: false, untilTrackEnd: true);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(provider.sleepWaitingTrackEnd, isTrue);
+
+    // No next item exists, so the whole sequence reaches completed.
+    backend.emit(processingState: 4);
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
     expect(provider.sleepWaitingTrackEnd, isFalse);
     expect(provider.sleepTimerActive, isFalse);
     expect(provider.isPlaying, isFalse);
+    expect(backend.playing, isFalse);
   });
 
   test('PlayerAudioHandler updates playbackState speed on speed changes', () async {
