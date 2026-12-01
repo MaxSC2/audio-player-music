@@ -23,4 +23,16 @@ void main() {
       expect(cardWaveSwipeAction(8, 420), -1);
     });
   });
+
+  group('cardWaveThrowTargetX', () {
+    test('card flies in the same direction as the swipe gesture', () {
+      final leftAction = cardWaveSwipeAction(-40, 0);
+      expect(leftAction, 1);
+      expect(cardWaveThrowTargetX(leftAction), lessThan(0));
+
+      final rightAction = cardWaveSwipeAction(40, 0);
+      expect(rightAction, -1);
+      expect(cardWaveThrowTargetX(rightAction), greaterThan(0));
+    });
+  });
 }

@@ -82,6 +82,15 @@ class _SleepTimerDialogState extends State<SleepTimerDialog> {
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
                   ),
+                )
+              else if (player.sleepWaitingTrackEnd)
+                Text(
+                  'Остановка после текущего трека',
+                  style: TextStyle(
+                    color: AppTheme.accentLight,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
             ],
           ),

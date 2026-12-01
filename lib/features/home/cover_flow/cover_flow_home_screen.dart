@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../../core/ui_style.dart';
+import '../../../models/audio_track.dart';
 import '../../../providers/player_provider.dart';
 import '../../../ui/theme.dart';
 import '../../../widgets/three_d_visualizer.dart';
@@ -121,11 +122,36 @@ class _CoverFlowHomeScreenState extends State<CoverFlowHomeScreen> {
   @override
   Widget build(BuildContext context) {
     DebugLog.rebuild('CoverFlowHome');
-    final player = context.watch<PlayerProvider>();
-    final track = player.currentTrack;
+    final player = context.read<PlayerProvider>();
+    final view = context.select<
+      PlayerProvider,
+      ({
+        AudioTrack? track,
+        bool isPlaying,
+        bool playingVisuals,
+        bool shuffleMode,
+        PlayerRepeatMode repeatMode,
+        int dataEpoch,
+        int libraryLen,
+        bool isFav,
+      })
+    >((p) {
+      final t = p.currentTrack;
+      return (
+        track: t,
+        isPlaying: p.isPlaying,
+        playingVisuals: p.playingVisuals,
+        shuffleMode: p.shuffleMode,
+        repeatMode: p.repeatMode,
+        dataEpoch: p.dataEpoch,
+        libraryLen: p.allTracks.length,
+        isFav: t != null && p.isFavorite(t.id),
+      );
+    });
+    final track = view.track;
 
-    final albums = player.albums;
-    final useAlbums = albums.isNotEmpty;
+    final albumEntries = player.albumEntries;
+    final useAlbums = albumEntries.isNotEmpty;
     final tracks = player.visibleTracks;
 
     final targetIndex = _targetIndex(player);
@@ -203,7 +229,7 @@ class _CoverFlowHomeScreenState extends State<CoverFlowHomeScreen> {
                         IgnorePointer(
                           child: Center(
                             child: ThreeDVisualizer(
-                              isPlaying: player.playingVisuals,
+                              isPlaying: view.playingVisuals,
                               width: barsW,
                               height: constraints.maxHeight,
                               barCount: 19,
@@ -211,7 +237,9 @@ class _CoverFlowHomeScreenState extends State<CoverFlowHomeScreen> {
                           ),
                         ),
                         CoverFlowCarousel(
-                          itemCount: useAlbums ? albums.length : tracks.length,
+                          itemCount: useAlbums
+                              ? albumEntries.length
+                              : tracks.length,
                           initialIndex: targetIndex,
                           controller: _controller,
                           cardWidth: cardW,
@@ -219,10 +247,7 @@ class _CoverFlowHomeScreenState extends State<CoverFlowHomeScreen> {
                           onPageChanged: _onPageChanged,
                           itemBuilder: (context, index) {
                             final item = useAlbums
-                                ? player.allTracks
-                                      .where((t) => t.album == albums[index])
-                                      .toList()
-                                      .first
+                                ? albumEntries[index].tracks.first
                                 : tracks[index];
                             return CoverFlowCard(
                               track: item,
@@ -231,9 +256,8 @@ class _CoverFlowHomeScreenState extends State<CoverFlowHomeScreen> {
                               isCurrent: item.id == track?.id,
                               onTap: () {
                                 if (useAlbums) {
-                                  final albumTracks = player.allTracks
-                                      .where((t) => t.album == albums[index])
-                                      .toList();
+                                  final albumTracks =
+                                      albumEntries[index].tracks;
                                   if (albumTracks.isNotEmpty) {
                                     player.playFromPlaylist(albumTracks, 0);
                                   }
@@ -292,10 +316,10 @@ class _CoverFlowHomeScreenState extends State<CoverFlowHomeScreen> {
                         ),
                         IconButton(
                           icon: Icon(
-                            track.isFavorite
+                            view.isFav
                                 ? Icons.favorite_rounded
                                 : Icons.favorite_border_rounded,
-                            color: track.isFavorite
+                            color: view.isFav
                                 ? AppTheme.accentPink
                                 : AppTheme.textSecondary,
                           ),
@@ -330,7 +354,7 @@ class _CoverFlowHomeScreenState extends State<CoverFlowHomeScreen> {
                   children: [
                     IconButton(
                       icon: const Icon(Icons.shuffle_rounded),
-                      color: player.shuffleMode
+                      color: view.shuffleMode
                           ? AppTheme.accentCyan
                           : AppTheme.textSecondary,
                       iconSize: 26,
@@ -350,14 +374,14 @@ class _CoverFlowHomeScreenState extends State<CoverFlowHomeScreen> {
                     const SizedBox(width: 14),
                     IconButton(
                       icon: Icon(
-                        player.isPlaying
+                        view.isPlaying
                             ? Icons.pause_circle_filled_rounded
                             : Icons.play_circle_filled_rounded,
                         color: AppTheme.accentLight,
                       ),
                       iconSize: 70,
                       onPressed: player.togglePlay,
-                      tooltip: player.isPlaying ? 'Пауза' : 'Играть',
+                      tooltip: view.isPlaying ? 'Пауза' : 'Играть',
                     ),
                     const SizedBox(width: 14),
                     IconButton(
@@ -372,10 +396,10 @@ class _CoverFlowHomeScreenState extends State<CoverFlowHomeScreen> {
                     const SizedBox(width: 18),
                     IconButton(
                       icon: Icon(
-                        player.repeatMode == PlayerRepeatMode.one
+                        view.repeatMode == PlayerRepeatMode.one
                             ? Icons.repeat_one_rounded
                             : Icons.repeat_rounded,
-                        color: player.repeatMode != PlayerRepeatMode.off
+                        color: view.repeatMode != PlayerRepeatMode.off
                             ? AppTheme.accentCyan
                             : AppTheme.textSecondary,
                       ),

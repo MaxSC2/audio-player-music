@@ -1,12 +1,27 @@
 # NeonWave — Единый реестр находок и работ
 
-Дата: 2026-10-23 · Ветки: `stack-upgrade` = `master` · Последняя версия кода: **v144**
+Дата: 2026-11-30 · Ветки: `feat/v145-bugfixes-and-roadmap` (база `master` v144) · Последняя версия кода: **v145**
 
 Это **единственный** список багов/задач. Всё, что уже проверено и найдено — здесь,
-чтобы не искать заново по коду. Рядом — `FUNCTIONAL_AUDIT.md` (инвентарь функций и стратегия).
+чтобы не искать заново по коду. Рядом — `FUNCTIONAL_AUDIT.md`, `REVIEW_2026-11-30.md` и `DEVELOPMENT_PLAN_2026.md`.
 
 Обозначения: `✅` сделано · `⬜` открыто · `⏳` требует проверки на устройстве.
 Приоритеты: **C** критично · **H** высоко · **M** средне · **L** низко.
+
+---
+
+## 0. v145 — палитра, Cardwave, таймер сна, Repeat A-B, очередь и MediaSession
+
+| ID | Что сделано | Файлы |
+|---|---|---|
+| **R-145-01** | Сохранение своей палитры (`_index == -1`): `PaletteController.init()` больше не сбрасывает `-1` в `0`, когда декодирована пользовательская палитра | `state/palette_controller.dart` |
+| **R-145-02** | Направление вылета карты в Cardwave: `_throwCard()` теперь уводит карту в сторону свайпа (`-620` влево, `+620` вправо) | `features/now_playing/card_wave/card_wave_player_body.dart` |
+| **R-145-03** | `renameQueueSnapshot`: замена имени выполняется до удаления старого владельца, исключён `RangeError` и перезапись соседнего снимка | `providers/player_provider.dart` |
+| **R-145-04** | Сброс Repeat A-B при смене трека или очистке очереди | `providers/player_provider.dart` |
+| **R-145-05** | Таймер сна: токен отмены прерывает fade при отмене/старте трека; `positionDiscontinuityStream` ловит границу каждого источника (включая `LoopMode.one`), плавное затухание идёт в последние 8 секунд текущей композиции, счётчик N треков уменьшается на каждом реальном переходе; `ProcessingState.completed` остаётся резервом для последнего источника | `providers/player_provider.dart`, `widgets/sleep_timer_dialog.dart` |
+| **R-145-06** | `removeFromQueue` / `deleteTrack`: уведомление UI и виджетов при удалении последнего трека, сохранение паузы при удалении текущего, точечный `removeAudioSourceAt` для не-текущих в `deleteTrack` | `providers/player_provider.dart` |
+| **R-145-09/10/11** | `PlayerAudioHandler` слушает `processingStateStream` и `speedStream`; исправлена гонка `AudioVisualizer.ensureStarted()`; `LoudnessEnhancer` отключается при off; `CoverFlowHomeScreen` переведён на `context.select` и `albumEntries` | `services/audio_handler.dart`, `services/audio_visualizer.dart`, `features/home/cover_flow/cover_flow_home_screen.dart` |
+| **тесты** | Добавлены регрессионные тесты для палитры, Cardwave, снимков, Repeat A-B, удаления очереди, MediaSession, окончания отдельного трека, `LoopMode.one`, fade-out и счётчика N композиций | `test/palette_controller_test.dart`, `test/card_wave_swipe_test.dart`, `test/v145_player_fixes_test.dart` |
 
 ---
 
