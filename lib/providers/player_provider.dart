@@ -1006,10 +1006,10 @@ class PlayerProvider extends ChangeNotifier {
           _sleepTracksRemaining -= 1;
           if (_sleepTracksRemaining == 0) {
             unawaited(
-            Future<void>.microtask(
-              () => _stopForSleep(fadeAlreadyApplied: true),
-            ),
-          );
+              Future<void>.microtask(
+                () => _stopForSleep(fadeAlreadyApplied: true),
+              ),
+            );
           } else {
             _lastSleepTrackFadeVolume = null;
             _notify('sleepTrackCountdown');
