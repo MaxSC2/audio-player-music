@@ -61,15 +61,14 @@ jobs:
           test -f "$FLUTTER_GRADLE_SETTINGS"
           if ! grep -q '^pluginManagement[[:space:]]*{' "$FLUTTER_GRADLE_SETTINGS"; then
             TMP_SETTINGS="$(mktemp)"
-            cat > "$TMP_SETTINGS" <<'EOF'
-pluginManagement {
-    repositories {
-        google()
-        mavenCentral()
-        gradlePluginPortal()
-    }
-}
-EOF
+            printf '%s\n' \
+              'pluginManagement {' \
+              '    repositories {' \
+              '        google()' \
+              '        mavenCentral()' \
+              '        gradlePluginPortal()' \
+              '    }' \
+              '}' > "$TMP_SETTINGS"
             cat "$FLUTTER_GRADLE_SETTINGS" >> "$TMP_SETTINGS"
             mv "$TMP_SETTINGS" "$FLUTTER_GRADLE_SETTINGS"
           fi
