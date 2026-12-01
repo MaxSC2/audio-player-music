@@ -995,13 +995,21 @@ class PlayerProvider extends ChangeNotifier {
           _sleepWaitingTrackEnd = false;
           // Fade was applied during the final seconds of this source. Pause at
           // the boundary before the next source becomes audible.
-          unawaited(_stopForSleep(fadeAlreadyApplied: true));
+          unawaited(
+            Future<void>.microtask(
+              () => _stopForSleep(fadeAlreadyApplied: true),
+            ),
+          );
           return;
         }
         if (_sleepTracksRemaining > 0) {
           _sleepTracksRemaining -= 1;
           if (_sleepTracksRemaining == 0) {
-            unawaited(_stopForSleep(fadeAlreadyApplied: true));
+            unawaited(
+            Future<void>.microtask(
+              () => _stopForSleep(fadeAlreadyApplied: true),
+            ),
+          );
           } else {
             _lastSleepTrackFadeVolume = null;
             _notify('sleepTrackCountdown');
