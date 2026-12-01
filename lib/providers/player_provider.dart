@@ -329,6 +329,7 @@ class PlayerProvider extends ChangeNotifier {
   bool _sleepUntilTrackEnd = false;
   bool _sleepWaitingTrackEnd = false;
   int _sleepFadeSeq = 0;
+  double? _lastSleepTrackFadeVolume;
   double _volume = 1.0;
 
   // E3-часть 2: адаптивный автобаланс громкости. Идея: настоящего ReplayGain
@@ -923,6 +924,10 @@ class PlayerProvider extends ChangeNotifier {
         // Локальный тикер для прогресса: мелкие виджеты (слайдер, время,
         // мини-прогресс) слушают его напрямую и не ждут глобальных нотификаций.
         positionTick.value = pos;
+        if ((_sleepWaitingTrackEnd || _sleepTracksRemaining == 1) &&
+            _sleepFadeOut) {
+          _applySleepTrackEndFade(pos);
+        }
         if (_repeatA != null && _repeatB != null && pos >= _repeatB!) {
           // ФИКС: seek вызывался на КАЖДОМ тике, пока он не завершится
           // (серия seek'ов). Теперь — один раз с гардом.
@@ -983,12 +988,25 @@ class PlayerProvider extends ChangeNotifier {
     _subs.add(
       _audioPlayer.positionDiscontinuityStream.listen((event) {
         if (_switchingSource ||
-            !_sleepWaitingTrackEnd ||
             event.reason != PositionDiscontinuityReason.autoAdvance) {
           return;
         }
-        _sleepWaitingTrackEnd = false;
-        unawaited(_stopForSleep());
+        if (_sleepWaitingTrackEnd) {
+          _sleepWaitingTrackEnd = false;
+          // Fade was applied during the final seconds of this source. Pause at
+          // the boundary before the next source becomes audible.
+          unawaited(_stopForSleep(fadeAlreadyApplied: true));
+          return;
+        }
+        if (_sleepTracksRemaining > 0) {
+          _sleepTracksRemaining -= 1;
+          if (_sleepTracksRemaining == 0) {
+            unawaited(_stopForSleep(fadeAlreadyApplied: true));
+          } else {
+            _lastSleepTrackFadeVolume = null;
+            _notify('sleepTrackCountdown');
+          }
+        }
       }),
     );
 
@@ -3705,6 +3723,7 @@ class PlayerProvider extends ChangeNotifier {
     if (_playlist[index].id != previousTrackId) {
       _repeatA = null;
       _repeatB = null;
+      _lastSleepTrackFadeVolume = null;
     }
     _position = Duration.zero;
     positionTick.value = Duration.zero;
@@ -3909,14 +3928,14 @@ class PlayerProvider extends ChangeNotifier {
   Future<void> _onTrackComplete() async {
     if (_sleepWaitingTrackEnd) {
       _sleepWaitingTrackEnd = false;
-      await _stopForSleep();
+      await _stopForSleep(fadeAlreadyApplied: true);
       return;
     }
     // F4-часть 2: трек реально доигран — уменьшаем счётчик «через N треков».
     if (_sleepTracksRemaining > 0) {
       _sleepTracksRemaining -= 1;
       if (_sleepTracksRemaining == 0) {
-        await _stopForSleep();
+        await _stopForSleep(fadeAlreadyApplied: true);
         return;
       }
       _notify('sleepTrackCountdown');
@@ -4022,12 +4041,21 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   void setSleepTimer(int minutes, {bool? fadeOut, bool? untilTrackEnd}) {
+    if (_lastSleepTrackFadeVolume != null) {
+      _lastSleepTrackFadeVolume = null;
+      unawaited(
+        _audioPlayer
+            .setVolume(_effectiveVolumeFor(_currentTrackId))
+            .catchError((_) {}),
+      );
+    }
     if (fadeOut != null) _sleepFadeOut = fadeOut;
     if (untilTrackEnd != null) _sleepUntilTrackEnd = untilTrackEnd;
     _prefs?.setBool('sleep_fade', _sleepFadeOut);
     _prefs?.setBool('sleep_until_end', _sleepUntilTrackEnd);
     ++_sleepFadeSeq;
     _sleepWaitingTrackEnd = false;
+    _lastSleepTrackFadeVolume = null;
     _sleepTimerMinutes = minutes;
     _sleepTracksRemaining = 0;
     _sleepTimer?.cancel();
@@ -4039,15 +4067,55 @@ class PlayerProvider extends ChangeNotifier {
   /// минутного таймера не зависит от длины треков; ручной next() счётчик
   /// не уменьшает (это «дослушать N треков», а не «переключить N раз»).
   void setSleepTimerTracks(int tracks, {bool? fadeOut}) {
+    if (_lastSleepTrackFadeVolume != null) {
+      _lastSleepTrackFadeVolume = null;
+      unawaited(
+        _audioPlayer
+            .setVolume(_effectiveVolumeFor(_currentTrackId))
+            .catchError((_) {}),
+      );
+    }
     if (fadeOut != null) _sleepFadeOut = fadeOut;
     _prefs?.setBool('sleep_fade', _sleepFadeOut);
     ++_sleepFadeSeq;
     _sleepWaitingTrackEnd = false;
+    _lastSleepTrackFadeVolume = null;
     _sleepTimer?.cancel();
     _sleepTimer = null;
     _sleepTimerMinutes = 0;
     _sleepTracksRemaining = tracks.clamp(0, 99);
     _notify('setSleepTimerTracks');
+  }
+
+  /// Fade out only during the final eight seconds of the current source.
+  /// Position is source-local, so seeking and playback-speed changes naturally
+  /// move the fade window with the track instead of relying on wall-clock time.
+  void _applySleepTrackEndFade(Duration position) {
+    final duration = _audioPlayer.duration;
+    if (duration == null || duration <= Duration.zero) return;
+    final remaining = duration - position;
+    const fadeWindow = Duration(seconds: 8);
+    if (remaining > fadeWindow) {
+      if (_lastSleepTrackFadeVolume != null) {
+        _lastSleepTrackFadeVolume = null;
+        unawaited(
+          _audioPlayer
+              .setVolume(_effectiveVolumeFor(_currentTrackId))
+              .catchError((_) {}),
+        );
+      }
+      return;
+    }
+    final ratio = (remaining.inMilliseconds / fadeWindow.inMilliseconds)
+        .clamp(0.0, 1.0)
+        .toDouble();
+    final target = _effectiveVolumeFor(_currentTrackId) * ratio;
+    if (_lastSleepTrackFadeVolume != null &&
+        (_lastSleepTrackFadeVolume! - target).abs() < 0.005) {
+      return;
+    }
+    _lastSleepTrackFadeVolume = target;
+    unawaited(_audioPlayer.setVolume(target).catchError((_) {}));
   }
 
   /// F4: срабатывание таймера. Раньше здесь была резкая пауза — теперь
@@ -4060,22 +4128,27 @@ class PlayerProvider extends ChangeNotifier {
       _sleepTimerMinutes = 0;
       _sleepWaitingTrackEnd = true;
       _notify('setSleepTimer');
+      if (_sleepFadeOut) _applySleepTrackEndFade(_audioPlayer.position);
       return;
     }
     await _stopForSleep();
   }
 
-  Future<void> _stopForSleep() async {
+  Future<void> _stopForSleep({bool fadeAlreadyApplied = false}) async {
     _sleepTimer?.cancel();
     _sleepTimer = null;
     _sleepTimerMinutes = 0;
     _sleepTracksRemaining = 0;
     _sleepWaitingTrackEnd = false;
+    _lastSleepTrackFadeVolume = null;
     _notify('setSleepTimer');
-    if (_sleepFadeOut) {
+    if (_sleepFadeOut && !fadeAlreadyApplied) {
       await _fadeOutAndPause();
     } else {
       await _audioPlayer.pause();
+      try {
+        await _audioPlayer.setVolume(_effectiveVolumeFor(_currentTrackId));
+      } catch (_) {}
     }
   }
 
@@ -4116,6 +4189,7 @@ class PlayerProvider extends ChangeNotifier {
 
   void cancelSleepTimer() {
     ++_sleepFadeSeq;
+    _lastSleepTrackFadeVolume = null;
     _sleepTimer?.cancel();
     _sleepTimer = null;
     _sleepTimerMinutes = 0;
