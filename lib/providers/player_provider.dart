@@ -976,6 +976,22 @@ class PlayerProvider extends ChangeNotifier {
       }),
     );
 
+    // ProcessingState.completed относится ко всей последовательности sources,
+    // а не к каждому элементу плейлиста. Для остановки после текущего трека
+    // используем autoAdvance: событие возникает на границе дочернего источника,
+    // в том числе при LoopMode.one. Обычный seek сюда не попадает.
+    _subs.add(
+      _audioPlayer.positionDiscontinuityStream.listen((event) {
+        if (_switchingSource ||
+            !_sleepWaitingTrackEnd ||
+            event.reason != PositionDiscontinuityReason.autoAdvance) {
+          return;
+        }
+        _sleepWaitingTrackEnd = false;
+        unawaited(_stopForSleep());
+      }),
+    );
+
     _subs.add(
       _audioPlayer.errorStream.listen((error) {
         _lastPlaybackError = error.toString();
