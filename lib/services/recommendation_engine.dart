@@ -142,14 +142,29 @@ class RecommendationEngine {
       add('Скипали', -math.min(30.0, (skips * 12).toDouble()));
     }
 
-    var categoryBoost = 0.0;
-    for (final context in categoriesForTrack(track)) {
-      if (!activeContexts.contains(context)) continue;
-      final weight = categoryWeights[context] ?? 1.0;
-      if (weight > categoryBoost) categoryBoost = weight;
-    }
-    if (categoryBoost > 0) {
-      add('Под текущий контекст', 4 + categoryBoost * 5);
+    final trackContexts = categoriesForTrack(track);
+    final selectedMoods = activeContexts
+        .where((context) => context != ListeningContext.balanced)
+        .toList(growable: false);
+    if (selectedMoods.isNotEmpty) {
+      var matchedWeight = 0.0;
+      for (final context in selectedMoods) {
+        if (trackContexts.contains(context)) {
+          matchedWeight += categoryWeights[context] ?? 1.0;
+        }
+      }
+      if (matchedWeight > 0) {
+        // Matching several selected moods earns a stronger score. Dividing by
+        // sqrt keeps multi-mood sessions from overwhelming other signals.
+        final blend = matchedWeight / math.sqrt(selectedMoods.length);
+        add('Под текущий контекст', 4 + blend * 5);
+      }
+    } else if (activeContexts.contains(ListeningContext.balanced) &&
+        trackContexts.contains(ListeningContext.balanced)) {
+      add(
+        'Под текущий контекст',
+        4 + (categoryWeights[ListeningContext.balanced] ?? 1.0) * 5,
+      );
     }
 
     if (currentTrack != null &&
