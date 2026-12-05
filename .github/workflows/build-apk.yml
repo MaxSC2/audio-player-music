@@ -51,6 +51,30 @@ jobs:
           channel: stable
           flutter-version: 3.47.2
 
+      - name: Configure Flutter Gradle plugin repositories
+        run: |
+          # Flutter's Gradle plugin is an included build. Its own settings file
+          # has dependency repositories, but without pluginManagement Gradle
+          # falls back to Plugin Portal only for plugins used inside that build.
+          # Kotlin Gradle Plugin transitive artifacts are published to Maven Central.
+          FLUTTER_GRADLE_SETTINGS="$FLUTTER_ROOT/packages/flutter_tools/gradle/settings.gradle.kts"
+          test -f "$FLUTTER_GRADLE_SETTINGS"
+          if ! grep -q '^pluginManagement[[:space:]]*{' "$FLUTTER_GRADLE_SETTINGS"; then
+            TMP_SETTINGS="$(mktemp)"
+            printf '%s\n' \
+              'pluginManagement {' \
+              '    repositories {' \
+              '        google()' \
+              '        mavenCentral()' \
+              '        gradlePluginPortal()' \
+              '    }' \
+              '}' > "$TMP_SETTINGS"
+            cat "$FLUTTER_GRADLE_SETTINGS" >> "$TMP_SETTINGS"
+            mv "$TMP_SETTINGS" "$FLUTTER_GRADLE_SETTINGS"
+          fi
+          grep -q 'mavenCentral()' "$FLUTTER_GRADLE_SETTINGS"
+          echo "Flutter included build plugin repositories: OK"
+
       - name: Create Flutter project
         run: |
           rm -rf app_temp lib_backup

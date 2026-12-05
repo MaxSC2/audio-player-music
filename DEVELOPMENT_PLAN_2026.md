@@ -16,6 +16,9 @@
 3. **Трекинг на GitHub**:
    - Задачи этапов ведутся через GitHub Issues и связываются с PR (`Closes #...`).
    - Локальные отладочные артефакты (`.dart_tool/`, `android/local.properties`, временные скриншоты) не попадают в коммиты.
+4. **Android CI / Gradle**:
+   - Flutter Gradle plugin подключается как отдельная included build. В её `settings.gradle.kts` явно задаются `google()`, `mavenCentral()` и `gradlePluginPortal()` в `pluginManagement.repositories`, чтобы транзитивные Kotlin Gradle Plugin зависимости разрешались из Maven Central, а не только из Plugin Portal.
+   - После обновления Flutter SDK проверять сгенерированный `packages/flutter_tools/gradle/settings.gradle.kts`: если upstream добавит собственный `pluginManagement`, CI не должен дублировать блок.
 
 ---
 
