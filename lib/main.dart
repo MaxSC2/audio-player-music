@@ -28,7 +28,6 @@ Future<void> main() async {
   final prefsFuture = SharedPreferences.getInstance();
   final rescue = RescueStore();
   unawaited(rescue.load(prefsFuture));
-  WidgetsBinding.instance.addObserver(_RescueLifecycleObserver(rescue));
   // Мега-логер: ловим ВСЕ ошибки (Flutter, async, platform).
   final prevFlutterError = FlutterError.onError;
   FlutterError.onError = (details) {
@@ -62,6 +61,9 @@ Future<void> main() async {
   final playerProvider = PlayerProvider(
     prefsFuture: prefsFuture,
     rescue: rescue,
+  );
+  WidgetsBinding.instance.addObserver(
+    _RescueLifecycleObserver(rescue, playerProvider),
   );
   final uiStyle = UiStyleController(
     prefsFuture: prefsFuture,
@@ -198,15 +200,17 @@ Future<void> _initAudioService(PlayerProvider playerProvider) async {
 }
 
 class _RescueLifecycleObserver extends WidgetsBindingObserver {
-  _RescueLifecycleObserver(this._rescue);
+  _RescueLifecycleObserver(this._rescue, this._player);
 
   final RescueStore _rescue;
+  final PlayerProvider _player;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       unawaited(_rescue.flush());
+      unawaited(_player.flushPersistence());
     }
   }
 }

@@ -48,9 +48,11 @@ class RescueStore {
           .invokeMethod<Map<dynamic, dynamic>>('load')
           .timeout(const Duration(seconds: 2));
       final rawState = raw?['state'];
+      var stateSavedAt = 0;
       if (rawState is String && rawState.isNotEmpty) {
         final decoded = jsonDecode(rawState);
         if (decoded is Map) {
+          stateSavedAt = (decoded['savedAt'] as num?)?.toInt() ?? 0;
           final saved = decoded['values'];
           if (saved is Map) {
             saved.forEach((key, value) {
@@ -59,7 +61,11 @@ class RescueStore {
           }
         }
       }
-      _fileSavedAt = (raw?['savedAt'] as num?)?.toInt() ?? 0;
+      // Prefer the timestamp written into the JSON payload. Android file
+      // timestamps can be rounded or unavailable on scoped-storage filesystems.
+      _fileSavedAt = stateSavedAt > 0
+          ? stateSavedAt
+          : (raw?['savedAt'] as num?)?.toInt() ?? 0;
       _prefsSavedAt = (raw?['prefsSavedAt'] as num?)?.toInt() ?? 0;
       final prefsHasAny = raw?['prefsHasAny'] == true;
       path = raw?['path'] as String?;

@@ -99,11 +99,13 @@
 |---|---|---|
 | **R-rescue** ⏳ | Критичные настройки (`ui_style`, `cinematic_theme`, `palette_mode`, `palette_custom`, `theme_mode`, `sort_order`, `favorite_ids`, `repeat_mode`, `shuffle_mode`, `x_boost`) дублируются в `neonwave_rescue.json` в `Android/media/com.example.audio_player`. При старте выбирается более свежая копия: файл новее prefs или prefs пусты. Это обходит потерю/зависание SharedPreferences; требует проверки на устройстве | `rescue_store.dart`, `MainActivity.kt` |
 | **R-native** | Нативный канал `neonwave/rescue`: `load` читает JSON, legacy `FlutterSharedPreferences`, `rescue_saved_at` и пишет диагностическую строку; `save` атомарно (temp+rename) обновляет JSON. Диагностика: `neonwave_diagnostics.log`, читается из Termux без root | `MainActivity.kt` |
+| **R-145-07** | Время снимка берётся из `savedAt` в JSON; Android и Dart используют mtime файла только при отсутствии корректного timestamp в payload. Это не зависит от точности `setLastModified()` на файловой системе | `MainActivity.kt`, `rescue_store.dart` |
+| **R-145-08** | Избранное сохраняет устойчивые `favorite_keys` по пути или нормализованным метаданным. Старые `favorite_ids` мигрируют на первом сканировании; далее ID пересчитываются, чтобы их повторное использование не отмечало чужую композицию | `player_provider.dart`, `favorite_identity.dart` |
 | **R-wire** | `main.dart` создаёт `RescueStore`, передаёт его провайдеру и контроллерам; `_bootstrap` ждёт rescue; на `paused/detached` вызывается `flush()`. Провайдер при недоступных prefs грузит избранное/сортировку/repeat/shuffle/X-Boost из rescue | `main.dart`, `player_provider.dart` |
 | **R-ui** | Стиль, cinematic-тема, палитра и light/dark читаются из rescue до ожидания prefs; prefs-ожидание ограничено 2 с. Смена стиля/палитры пишется в оба хранилища | `ui_style.dart`, `palette_controller.dart` |
 | **U-splash** | Экран загрузки теперь отдельный для каждого стиля: Simple (градиент/кольца), Cover Flow 3D (стопка обложек), Cinematic (letterbox/луч/кинолента), Neon (сетка/волны/scanlines). Стиль берётся из `UiStyleController` до открытия HomeScreen | `features/boot/boot_gate.dart` |
 | **R-install** | Важно: локальная сборка без `key.properties` подписана debug-ключом, а CI — release. Установка локального APK поверх CI требует удаления приложения и стирает data. Для проверки использовать только APK из CI, не удаляя приложение | `tool/build_apk.sh`, README |
-| **тесты** | Добавлены 4 теста `RescueStore`: приоритет файла/prefs, пустые prefs, запись снимка в native-канал. `flutter analyze` чист | `test/rescue_store_test.dart` |
+| **тесты** | Полный прогон после R-145-07: 89 тестов passed; избранное дополнительно проверено 4 тестами идентичности и 5 тестами `v145_player_fixes_test.dart`. `dart analyze` по изменённым Dart-файлам — без замечаний | `test/rescue_store_test.dart`, `test/favorite_identity_test.dart` |
 
 ---
 

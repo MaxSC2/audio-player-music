@@ -10,8 +10,10 @@ import 'package:on_audio_query_pluse/on_audio_query.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/debug_log.dart';
+import '../core/prefs_store.dart';
 import '../core/rescue_store.dart';
 import '../models/audio_track.dart';
+import '../models/favorite_identity.dart';
 import '../models/custom_playlist.dart';
 import '../models/genre_taxonomy.dart';
 import '../models/queue_snapshot.dart';
@@ -57,6 +59,9 @@ List<AudioTrack> sortTracksPure(List<AudioTrack> tracks, SortOrder order) {
   }
   return list;
 }
+
+Set<String> _stringValues(Object? value) =>
+    value is List ? value.whereType<String>().toSet() : <String>{};
 
 /// Порядок воспроизведения для shuffle: перестановка `0..n-1` (Fisher–Yates),
 /// причём текущий индекс ставится первым — включение shuffle во время игры не
@@ -126,13 +131,17 @@ class PlayerProvider extends ChangeNotifier {
   SharedPreferences? _prefs;
 
   List<AudioTrack> _allTracks = [];
+
   /// Set, а не List: isFavorite() вызывается для каждого трека в каждом
   /// списке (_refreshTrackFavoriteFlags/visibleTracks), линейный поиск давал
   /// O(треки × избранное) на каждый тап «сердечка».
   final Set<int> _favoriteIds = <int>{};
+  final Set<String> _favoriteKeys = <String>{};
+  bool _favoriteKeysAuthoritative = false;
+  bool _favoriteLibraryReconciled = false;
   bool _favoritesLoaded = false;
   bool _favoritesDirty = false;
-  final List<({int id, bool favorite})> _pendingFavoriteOps = [];
+  final List<({int id, String? key, bool favorite})> _pendingFavoriteOps = [];
   List<CustomPlaylist> _playlists = [];
   bool _playlistsDirty = false;
   bool _playlistsLoaded = false;
@@ -320,6 +329,7 @@ class PlayerProvider extends ChangeNotifier {
 
   Timer? _sleepTimer;
   int _sleepTimerMinutes = 0;
+
   /// F4-часть 2: остановка «через N треков» (считаются дослушанные до конца).
   int _sleepTracksRemaining = 0;
   // F4: «плавное затухание» и «дослушать текущий трек» — выбираются в диалоге
@@ -396,10 +406,7 @@ class PlayerProvider extends ChangeNotifier {
     if (_notifySources.isEmpty) return '—';
     final sorted = _notifySources.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-    return sorted
-        .take(10)
-        .map((e) => '${e.key}: ${e.value}')
-        .join('\n');
+    return sorted.take(10).map((e) => '${e.key}: ${e.value}').join('\n');
   }
 
   /// Единая точка нотификаций с атрибуцией источника.
@@ -438,8 +445,7 @@ class PlayerProvider extends ChangeNotifier {
 
   /// Тики позиции для прогресс-виджетов (ValueListenableBuilder).
   /// Обновляется на каждый тик плеера без notifyListeners.
-  final ValueNotifier<Duration> positionTick =
-      ValueNotifier(Duration.zero);
+  final ValueNotifier<Duration> positionTick = ValueNotifier(Duration.zero);
   PlayerAudioHandler? _audioHandler;
   String? _mediaServiceError;
   String? _lastPlaybackError;
@@ -450,6 +456,7 @@ class PlayerProvider extends ChangeNotifier {
 
   List<AudioTrack> get allTracks => _allTracks;
   List<AudioTrack> get playlist => _playlist;
+
   /// ФИКС (Critical): just_audio отдаёт индекс ВНУТРИ загруженного окна
   /// (treadmill, ±_windowRadius), а не в полном _playlist. Раньше offset
   /// применялся только в _handleIndexEvent, поэтому при очереди длиннее окна
@@ -540,8 +547,7 @@ class PlayerProvider extends ChangeNotifier {
     try {
       final path = track.data ?? track.uri;
       if (path.isEmpty) return false;
-      final ok =
-          await _deleteChannel.invokeMethod<bool>('deleteTrack', {
+      final ok = await _deleteChannel.invokeMethod<bool>('deleteTrack', {
             // id — это MediaStore _ID (надёжнее пути); path — фолбэк.
             'id': track.id,
             'path': path,
@@ -554,10 +560,10 @@ class PlayerProvider extends ChangeNotifier {
       _invalidateFolderCache();
       _invalidateCategoryCache();
       _favoriteIds.removeWhere((id) => id == deletedId);
+      _favoriteKeys.remove(favoriteKeyForTrack(track));
       for (var i = 0; i < _playlists.length; i++) {
-        final ids = _playlists[i].trackIds
-            .where((id) => id != deletedId)
-            .toList();
+        final ids =
+            _playlists[i].trackIds.where((id) => id != deletedId).toList();
         if (ids.length != _playlists[i].trackIds.length) {
           _playlists[i] = _playlists[i].copyWith(trackIds: ids);
         }
@@ -586,9 +592,8 @@ class PlayerProvider extends ChangeNotifier {
           // нового последнего, если удалили последний трек).
           _repeatA = null;
           _repeatB = null;
-          final nextIndex = queueIndex < _playlist.length
-              ? queueIndex
-              : _playlist.length - 1;
+          final nextIndex =
+              queueIndex < _playlist.length ? queueIndex : _playlist.length - 1;
           _currentIndex = nextIndex;
           _position = Duration.zero;
           _duration = Duration(milliseconds: _playlist[nextIndex].duration);
@@ -625,7 +630,11 @@ class PlayerProvider extends ChangeNotifier {
       }
 
       if (!_favoritesLoaded) {
-        _pendingFavoriteOps.add((id: deletedId, favorite: false));
+        _pendingFavoriteOps.add((
+          id: deletedId,
+          key: favoriteKeyForTrack(track),
+          favorite: false,
+        ));
       }
       await _saveFavorites();
       await _savePlaylists();
@@ -642,7 +651,7 @@ class PlayerProvider extends ChangeNotifier {
 
   void setPerfOverlay(bool v) {
     perfOverlay.value = v;
-    _prefs?.setBool('perf_overlay', v);
+    _prefsStore.setBool('perf_overlay', v);
     _notify('setPerfOverlay');
   }
 
@@ -650,7 +659,7 @@ class PlayerProvider extends ChangeNotifier {
 
   void setNotifCustomActions(bool v) {
     _notifCustomActions = v;
-    _prefs?.setBool('notif_custom_actions', v);
+    _prefsStore.setBool('notif_custom_actions', v);
     _audioHandler?.setUseCustomActions(v);
     _notify('setNotifCustomActions');
   }
@@ -673,6 +682,9 @@ class PlayerProvider extends ChangeNotifier {
 
   late final Future<void> _initFuture;
   final Future<SharedPreferences>? _prefsFuture;
+  late final Future<SharedPreferences> _resolvedPrefsFuture =
+      _prefsFuture ?? SharedPreferences.getInstance();
+  late final PrefsStore _prefsStore = PrefsStore(_resolvedPrefsFuture);
   final RescueStore? _rescue;
   Future<bool>? _authorizedLoadFuture;
   Future<void>? _trackScanFuture;
@@ -685,9 +697,9 @@ class PlayerProvider extends ChangeNotifier {
   PlayerProvider({
     Future<SharedPreferences>? prefsFuture,
     RescueStore? rescue,
-  }) : _prefsFuture = prefsFuture,
-       _rescue = rescue,
-       _audioQuery = OnAudioQuery() {
+  })  : _prefsFuture = prefsFuture,
+        _rescue = rescue,
+        _audioQuery = OnAudioQuery() {
     _equalizer = AndroidEqualizer();
     _loudness = AndroidLoudnessEnhancer();
     _audioPlayer = AudioPlayer(
@@ -709,6 +721,13 @@ class PlayerProvider extends ChangeNotifier {
     }
   }
 
+  /// Flushes state changed before preferences became available and drains the
+  /// serialized write queue before the app is suspended or detached.
+  Future<void> flushPersistence() async {
+    await _flushPendingWrites();
+    await _prefsStore.flush();
+  }
+
   final List<StreamSubscription<dynamic>> _subs = [];
 
   /// Гард от серии seek'ов при активном A/B-повторе.
@@ -718,11 +737,12 @@ class PlayerProvider extends ChangeNotifier {
   Future<void> _init() async {
     final rescue = _rescue;
     if (rescue != null) await rescue.ready;
-    final prefsFuture = _prefsFuture ?? SharedPreferences.getInstance();
+    final prefsFuture = _resolvedPrefsFuture;
     final sw = Stopwatch()..start();
     var failed = false;
     try {
       _prefs = await prefsFuture.timeout(const Duration(seconds: 3));
+      _prefsStore.adopt(_prefs!);
       DebugLog.log('prefs: загружены за ${sw.elapsedMilliseconds} мс');
     } on TimeoutException {
       DebugLog.log('SharedPreferences init: таймаут 3 с');
@@ -758,6 +778,7 @@ class PlayerProvider extends ChangeNotifier {
         final prefs = await SharedPreferences.getInstance();
         if (_prefs != null) return;
         _prefs = prefs;
+        _prefsStore.adopt(prefs);
         await _loadPersistedState();
         _notify('prefs-retry');
         return;
@@ -774,6 +795,7 @@ class PlayerProvider extends ChangeNotifier {
       final prefs = await prefsFuture;
       if (_prefs != null) return;
       _prefs = prefs;
+      _prefsStore.adopt(prefs);
       DebugLog.log('prefs: поздняя загрузка завершена');
       await _loadPersistedState();
       if (_resumePlayback && !_playbackStartedByUser) {
@@ -800,11 +822,19 @@ class PlayerProvider extends ChangeNotifier {
         }
       }
     }
+    if (rescue.use('favorite_keys')) {
+      _favoriteKeys
+        ..clear()
+        ..addAll(_stringValues(rescue.get('favorite_keys')));
+      _favoriteKeysAuthoritative = true;
+    }
     for (final op in _pendingFavoriteOps) {
       if (op.favorite) {
         _favoriteIds.add(op.id);
+        if (op.key != null) _favoriteKeys.add(op.key!);
       } else {
         _favoriteIds.remove(op.id);
+        if (op.key != null) _favoriteKeys.remove(op.key);
       }
     }
     final hadPending = _pendingFavoriteOps.isNotEmpty;
@@ -875,23 +905,23 @@ class PlayerProvider extends ChangeNotifier {
     if (_favoritesDirty) await _saveFavorites();
     if (_playlistsDirty) await _savePlaylists();
     if (_historyCleared) {
-      await prefs.remove('history');
+      await _prefsStore.remove('history');
       _historyDirty = false;
     } else if (_historyDirty) {
-      await prefs.setString('history', jsonEncode(_historyRaw));
+      await _prefsStore.setString('history', jsonEncode(_historyRaw));
       _historyDirty = false;
     }
     if (_sortTouched) {
-      await prefs.setString('sort_order', _sortOrder.name);
+      await _prefsStore.setString('sort_order', _sortOrder.name);
     }
     if (_repeatTouched) {
-      await prefs.setString('repeat_mode', _repeatMode.name);
+      await _prefsStore.setString('repeat_mode', _repeatMode.name);
     }
     if (_shuffleTouched) {
-      await prefs.setBool('shuffle_mode', _shuffleMode);
+      await _prefsStore.setBool('shuffle_mode', _shuffleMode);
     }
     if (_xBoostTouched) {
-      await prefs.setBool('x_boost', _xBoost);
+      await _prefsStore.setBool('x_boost', _xBoost);
     }
     final rescue = _rescue;
     if (rescue != null) {
@@ -902,6 +932,7 @@ class PlayerProvider extends ChangeNotifier {
         if (_xBoostTouched) 'x_boost': _xBoost,
       });
     }
+    await _prefsStore.flush();
   }
 
   Future<void> _configureAudioSessionWithTimeout() async {
@@ -1160,10 +1191,10 @@ class PlayerProvider extends ChangeNotifier {
     if (from < 2) {
       // v1 -> v2: SortOrder.dateAdded переименован в dateAddedNew.
       if (_readString(prefs, 'sort_order') == 'dateAdded') {
-        prefs.setString('sort_order', 'dateAddedNew');
+        _prefsStore.setString('sort_order', 'dateAddedNew');
       }
     }
-    prefs.setInt('schema_version', prefsSchemaVersion);
+    _prefsStore.setInt('schema_version', prefsSchemaVersion);
     DebugLog.log('prefs: миграция схемы $from -> $prefsSchemaVersion');
   }
 
@@ -1182,8 +1213,7 @@ class PlayerProvider extends ChangeNotifier {
     _speed = _defaultSpeed;
 
     final savedHistoryValue = prefs.get('history');
-    final savedHistory =
-        savedHistoryValue is String ? savedHistoryValue : null;
+    final savedHistory = savedHistoryValue is String ? savedHistoryValue : null;
     if (savedHistory != null && !_historyCleared) {
       final parsed = _parseHistory(savedHistory);
       if (_historyRaw.isEmpty) {
@@ -1368,26 +1398,23 @@ class PlayerProvider extends ChangeNotifier {
 
     final rescue = _rescue;
     final rescueSort = rescue?.use('sort_order') ?? false;
-    final savedSortValue = rescueSort
-        ? rescue!.get('sort_order')
-        : prefs.get('sort_order');
+    final savedSortValue =
+        rescueSort ? rescue!.get('sort_order') : prefs.get('sort_order');
     if (!_sortTouched && savedSortValue is String) {
-      final migrated = savedSortValue == 'dateAdded'
-          ? 'dateAddedNew'
-          : savedSortValue;
+      final migrated =
+          savedSortValue == 'dateAdded' ? 'dateAddedNew' : savedSortValue;
       _sortOrder = SortOrder.values.firstWhere(
         (s) => s.name == migrated,
         orElse: () => SortOrder.title,
       );
     }
     if (_sortTouched || rescueSort) {
-      unawaited(prefs.setString('sort_order', _sortOrder.name));
+      unawaited(_prefsStore.setString('sort_order', _sortOrder.name));
     }
 
     final rescueRepeat = rescue?.use('repeat_mode') ?? false;
-    final savedRepeatValue = rescueRepeat
-        ? rescue!.get('repeat_mode')
-        : prefs.get('repeat_mode');
+    final savedRepeatValue =
+        rescueRepeat ? rescue!.get('repeat_mode') : prefs.get('repeat_mode');
     if (!_repeatTouched && savedRepeatValue is String) {
       _repeatMode = PlayerRepeatMode.values.firstWhere(
         (m) => m.name == savedRepeatValue,
@@ -1395,7 +1422,7 @@ class PlayerProvider extends ChangeNotifier {
       );
     }
     if (rescueRepeat) {
-      unawaited(prefs.setString('repeat_mode', _repeatMode.name));
+      unawaited(_prefsStore.setString('repeat_mode', _repeatMode.name));
     }
     if (!_shuffleTouched) {
       final useRescue = rescue?.use('shuffle_mode') ?? false;
@@ -1403,7 +1430,9 @@ class PlayerProvider extends ChangeNotifier {
       _shuffleMode = useRescue
           ? saved is bool && saved
           : _readBool(prefs, 'shuffle_mode', false);
-      if (useRescue) unawaited(prefs.setBool('shuffle_mode', _shuffleMode));
+      if (useRescue) {
+        unawaited(_prefsStore.setBool('shuffle_mode', _shuffleMode));
+      }
     }
     if (!_xBoostTouched) {
       final useRescue = rescue?.use('x_boost') ?? false;
@@ -1411,7 +1440,9 @@ class PlayerProvider extends ChangeNotifier {
       _xBoost = useRescue
           ? saved is bool && saved
           : _readBool(prefs, 'x_boost', false);
-      if (useRescue) unawaited(prefs.setBool('x_boost', _xBoost));
+      if (useRescue) {
+        unawaited(_prefsStore.setBool('x_boost', _xBoost));
+      }
     }
 
     final savedEqValue = _readString(prefs, 'eq_preset');
@@ -1509,7 +1540,7 @@ class PlayerProvider extends ChangeNotifier {
     _playlistsDirty = true;
     final prefs = _prefs;
     if (prefs == null || !_playlistsLoaded) return;
-    await prefs.setString(
+    await _prefsStore.setString(
       'playlists',
       jsonEncode(_playlists.map((p) => p.toJson()).toList()),
     );
@@ -1638,7 +1669,7 @@ class PlayerProvider extends ChangeNotifier {
   Future<void> setDefaultSpeed(double speed) async {
     _defaultSpeed = speed;
     _speed = speed;
-    await _prefs?.setDouble('default_speed', speed);
+    await _prefsStore.setDouble('default_speed', speed);
     await _audioPlayer.setSpeed(speed);
     _notify('setDefaultSpeed');
   }
@@ -1647,13 +1678,13 @@ class PlayerProvider extends ChangeNotifier {
     _hideUnknownArtist = value;
     _invalidateFolderCache();
     _invalidateCategoryCache();
-    await _prefs?.setBool('hide_unknown', value);
+    await _prefsStore.setBool('hide_unknown', value);
     _notify('setHideUnknownArtist');
   }
 
   Future<void> setResumePlayback(bool value) async {
     _resumePlayback = value;
-    await _prefs?.setBool('resume_playback', value);
+    await _prefsStore.setBool('resume_playback', value);
     if (value) {
       // Включили «продолжить слушать» — сразу фиксируем текущую очередь,
       // иначе снимок появился бы только со следующей сменой очереди.
@@ -1676,17 +1707,17 @@ class PlayerProvider extends ChangeNotifier {
     if (prefs == null) return;
     // D1: храним и индекс, и id трека — при изменении библиотеки
     // «продолжить» ищет трек по id, а не смещается на чужой индекс.
-    prefs.setInt('last_index', _currentIndex);
+    _prefsStore.setInt('last_index', _currentIndex);
     final t = currentTrack;
-    prefs.setInt('last_track_id', t?.id ?? -1);
-    prefs.setInt('last_position_ms', _position.inMilliseconds);
+    _prefsStore.setInt('last_track_id', t?.id ?? -1);
+    _prefsStore.setInt('last_position_ms', _position.inMilliseconds);
   }
 
   /// Снимок очереди для «продолжить слушать». Вызывать только при реальной
   /// смене состава очереди (старт воспроизведения, пересборка, радио-догрузка).
   void _persistQueueSnapshot() {
     if (!_resumePlayback) return;
-    _prefs?.setStringList(
+    _prefsStore.setStringList(
       'last_playlist_ids',
       _playlist.map((t) => t.id.toString()).toList(),
     );
@@ -1765,10 +1796,18 @@ class PlayerProvider extends ChangeNotifier {
     if (prefs == null) return;
     final rescue = _rescue;
     final useRescue = rescue?.use('favorite_ids') ?? false;
-    final raw = useRescue
-        ? rescue!.get('favorite_ids')
-        : prefs.get('favorite_ids');
+    final raw =
+        useRescue ? rescue!.get('favorite_ids') : prefs.get('favorite_ids');
+    final rawKeys = rescue?.use('favorite_keys') == true
+        ? rescue!.get('favorite_keys')
+        : prefs.get('favorite_keys');
     if (useRescue && !_favoritesLoaded) _favoriteIds.clear();
+    if (rawKeys is List) {
+      _favoriteKeys
+        ..clear()
+        ..addAll(_stringValues(rawKeys));
+      _favoriteKeysAuthoritative = true;
+    }
     if (raw is List) {
       // Битые записи раньше превращались в id=0 и «призрачно» попадали
       // в избранное — теперь непарсящиеся значения просто пропускаются.
@@ -1781,14 +1820,17 @@ class PlayerProvider extends ChangeNotifier {
     for (final op in _pendingFavoriteOps) {
       if (op.favorite) {
         _favoriteIds.add(op.id);
+        if (op.key != null) _favoriteKeys.add(op.key!);
       } else {
         _favoriteIds.remove(op.id);
+        if (op.key != null) _favoriteKeys.remove(op.key);
       }
     }
     final hadPending = _pendingFavoriteOps.isNotEmpty;
     _pendingFavoriteOps.clear();
     _favoritesLoaded = true;
     _favoritesDirty = _favoritesDirty || hadPending || useRescue;
+    if (_allTracks.isNotEmpty) _reconcileFavoriteMembership();
     _invalidateDerivedCaches();
     _refreshTrackFavoriteFlags();
     _notifyMediaBrowseChanged();
@@ -1802,30 +1844,75 @@ class PlayerProvider extends ChangeNotifier {
       return;
     }
     final ids = _favoriteIds.map((id) => id.toString()).toList();
+    final keys = _favoriteKeys.toList()..sort();
     var persisted = false;
     final prefs = _prefs;
     if (prefs != null) {
       try {
-        persisted = await prefs.setStringList('favorite_ids', ids);
+        persisted = await _prefsStore.setStringList('favorite_ids', ids);
+        if (_favoriteLibraryReconciled || _favoriteKeysAuthoritative) {
+          persisted = await _prefsStore.setStringList('favorite_keys', keys) &&
+              persisted;
+        }
       } catch (e, st) {
         DebugLog.log('favorites save failed', e, st);
       }
     }
     _rescue?.set('favorite_ids', ids);
+    if (_favoriteLibraryReconciled || _favoriteKeysAuthoritative) {
+      _rescue?.set('favorite_keys', keys);
+    }
     _favoritesDirty = !persisted;
   }
 
+  void _reconcileFavoriteMembership() {
+    final result = reconcileFavorites(
+      tracks: _allTracks,
+      legacyIds: _favoriteIds,
+      stableKeys: _favoriteKeys,
+      keysAreAuthoritative: _favoriteKeysAuthoritative,
+    );
+    final changed = !_favoriteKeysAuthoritative ||
+        !_setEquals(_favoriteIds, result.ids) ||
+        !_setEquals(_favoriteKeys, result.keys);
+    _allTracks = result.tracks;
+    _favoriteIds
+      ..clear()
+      ..addAll(result.ids);
+    _favoriteKeys
+      ..clear()
+      ..addAll(result.keys);
+    _favoriteKeysAuthoritative = true;
+    _favoriteLibraryReconciled = true;
+    _playlist = _playlist
+        .map((track) => track.copyWith(isFavorite: isFavorite(track.id)))
+        .toList();
+    final current = currentTrack;
+    if (current != null) {
+      _audioHandler?.setFavoriteState(isFavorite(current.id));
+    }
+    if (changed) {
+      _favoritesDirty = true;
+    }
+  }
+
+  bool _setEquals<T>(Set<T> a, Set<T> b) =>
+      a.length == b.length && a.containsAll(b);
+
   void toggleFavorite(AudioTrack track) {
     final favorite = !isFavorite(track.id);
+    final key = favoriteKeyForTrack(track);
     if (favorite) {
       _favoriteIds.add(track.id);
+      _favoriteKeys.add(key);
     } else {
       _favoriteIds.removeWhere((f) => f == track.id);
+      _favoriteKeys.remove(key);
     }
     if (_favoritesLoaded) {
       unawaited(_saveFavorites());
     } else {
-      _pendingFavoriteOps.add((id: track.id, favorite: favorite));
+      _pendingFavoriteOps.add((id: track.id, key: key, favorite: favorite));
       _favoritesDirty = true;
     }
     _invalidateDerivedCaches();
@@ -1849,9 +1936,8 @@ class PlayerProvider extends ChangeNotifier {
     _allTracks = _allTracks
         .map((t) => t.copyWith(isFavorite: isFavorite(t.id)))
         .toList();
-    _playlist = _playlist
-        .map((t) => t.copyWith(isFavorite: isFavorite(t.id)))
-        .toList();
+    _playlist =
+        _playlist.map((t) => t.copyWith(isFavorite: isFavorite(t.id))).toList();
   }
 
   List<AudioTrack> get favoriteTracks {
@@ -1974,7 +2060,7 @@ class PlayerProvider extends ChangeNotifier {
     if (prefs == null || !_historyLoaded) return;
     final payload = jsonEncode(_historyRaw);
     unawaited(
-      prefs.setString('history', payload).then((_) {
+      _prefsStore.setString('history', payload).then((_) {
         _historyDirty = false;
       }).catchError((Object e, StackTrace st) {
         DebugLog.log('history save failed', e, st);
@@ -2007,7 +2093,7 @@ class PlayerProvider extends ChangeNotifier {
     _invalidateSmartCaches();
     final prefs = _prefs;
     if (prefs != null) {
-      await prefs.remove('history');
+      await _prefsStore.remove('history');
       _historyDirty = false;
       if (_stateLoaded) _historyCleared = false;
     }
@@ -2055,7 +2141,7 @@ class PlayerProvider extends ChangeNotifier {
     if (_notNowRaw.length != before) {
       _notNowCache = null;
       _notNowIdsCache = null;
-      _prefs?.setString('not_now', jsonEncode(_notNowRaw));
+      _prefsStore.setString('not_now', jsonEncode(_notNowRaw));
     }
   }
 
@@ -2075,7 +2161,7 @@ class PlayerProvider extends ChangeNotifier {
     }
     _notNowCache = null;
     _notNowIdsCache = null;
-    _prefs?.setString('not_now', jsonEncode(_notNowRaw));
+    _prefsStore.setString('not_now', jsonEncode(_notNowRaw));
     _invalidateDerivedCaches();
     _notify('toggleNotNow');
   }
@@ -2097,7 +2183,7 @@ class PlayerProvider extends ChangeNotifier {
         _activeContexts.add(ListeningContext.balanced);
       }
     }
-    _prefs?.setString(
+    _prefsStore.setString(
       'listening_context',
       _activeContexts.map((e) => e.name).join(','),
     );
@@ -2113,7 +2199,7 @@ class PlayerProvider extends ChangeNotifier {
   void setCategoryWeight(ListeningContext c, double w) {
     final clamped = w.clamp(0.5, 2.5).toDouble();
     _categoryWeights[c] = clamped;
-    _prefs?.setString(
+    _prefsStore.setString(
       'category_weights',
       jsonEncode(_categoryWeights.map((k, v) => MapEntry(k.name, v))),
     );
@@ -2185,9 +2271,8 @@ class PlayerProvider extends ChangeNotifier {
       g = manual;
     } else {
       final online = _genreCache[t.id];
-      final norm = online == null
-          ? null
-          : GenreTaxonomy.normalizeOnline(online);
+      final norm =
+          online == null ? null : GenreTaxonomy.normalizeOnline(online);
       if (norm != null) {
         g = norm;
       } else {
@@ -2217,7 +2302,7 @@ class PlayerProvider extends ChangeNotifier {
     final g = genre.trim();
     if (g.isEmpty || g.length > 32) return;
     _manualGenre[id] = g[0].toUpperCase() + g.substring(1);
-    _prefs?.setString(
+    _prefsStore.setString(
       'manual_genre',
       jsonEncode(_manualGenre.map((k, v) => MapEntry('$k', v))),
     );
@@ -2228,7 +2313,7 @@ class PlayerProvider extends ChangeNotifier {
 
   void clearManualGenre(int id) {
     if (_manualGenre.remove(id) != null) {
-      _prefs?.setString(
+      _prefsStore.setString(
         'manual_genre',
         jsonEncode(_manualGenre.map((k, v) => MapEntry('$k', v))),
       );
@@ -2307,7 +2392,7 @@ class PlayerProvider extends ChangeNotifier {
 
   String? _storeGenre(int trackId, String genre) {
     _genreCache[trackId] = genre;
-    _prefs?.setString(
+    _prefsStore.setString(
       'genre_cache',
       jsonEncode(_genreCache.map((k, v) => MapEntry('$k', v))),
     );
@@ -2327,9 +2412,9 @@ class PlayerProvider extends ChangeNotifier {
       final url = Uri.parse(
         'https://musicbrainz.org/ws/2/recording/?query=$q&fmt=json&limit=1',
       );
-      final res = await http
-          .get(url, headers: {'User-Agent': 'NeonWave/1.0 (local-player)'})
-          .timeout(const Duration(seconds: 6));
+      final res = await http.get(url, headers: {
+        'User-Agent': 'NeonWave/1.0 (local-player)'
+      }).timeout(const Duration(seconds: 6));
       if (res.statusCode != 200) return null;
       final data = jsonDecode(res.body) as Map;
       final recordings = data['recordings'] as List?;
@@ -2378,7 +2463,7 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   void _persistManualCategories() {
-    _prefs?.setString(
+    _prefsStore.setString(
       'manual_categories',
       jsonEncode(
         _manualCategories.map(
@@ -2518,7 +2603,7 @@ class PlayerProvider extends ChangeNotifier {
         for (final e in sorted.take(500)) e.key: e.value,
       };
     }
-    _prefs?.setString(
+    _prefsStore.setString(
       'skip_counts',
       jsonEncode(_skipCount.map((k, v) => MapEntry('$k', v))),
     );
@@ -2529,7 +2614,7 @@ class PlayerProvider extends ChangeNotifier {
 
   void setDeepCuts(bool value) {
     _deepCuts = value;
-    _prefs?.setBool('dj_deep_cuts', value);
+    _prefsStore.setBool('dj_deep_cuts', value);
     _notify('setDeepCuts');
   }
 
@@ -2537,7 +2622,7 @@ class PlayerProvider extends ChangeNotifier {
 
   void setDiscoveryLevel(DiscoveryLevel value) {
     _discoveryLevel = value;
-    _prefs?.setString('dj_discovery', value.name);
+    _prefsStore.setString('dj_discovery', value.name);
     _notify('setDiscoveryLevel');
   }
 
@@ -2587,7 +2672,7 @@ class PlayerProvider extends ChangeNotifier {
     _bookmarks.forEach((id, list) {
       map[id.toString()] = list;
     });
-    _prefs?.setString('bookmarks', jsonEncode(map));
+    _prefsStore.setString('bookmarks', jsonEncode(map));
   }
 
   List<({AudioTrack track, int positionMs})> get allBookmarks {
@@ -2640,10 +2725,8 @@ class PlayerProvider extends ChangeNotifier {
     }
     final ranked = counts.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-    final result = ranked
-        .take(limit)
-        .map((e) => (artist: e.key, plays: e.value))
-        .toList();
+    final result =
+        ranked.take(limit).map((e) => (artist: e.key, plays: e.value)).toList();
     _topArtistsCache[limit] = result;
     return result;
   }
@@ -2681,15 +2764,19 @@ class PlayerProvider extends ChangeNotifier {
       if (id == null) continue;
       played[id] = (played[id] ?? 0) + 1;
     }
-    final cutoff30d =
-        DateTime.now().subtract(const Duration(days: 30)).millisecondsSinceEpoch;
+    final cutoff30d = DateTime.now()
+        .subtract(const Duration(days: 30))
+        .millisecondsSinceEpoch;
     final candidates = _allTracks.where((t) {
       final da = t.dateAdded;
       if (da == null) return false;
       return da * 1000 >= cutoff30d;
     }).toList();
     candidates.sort((a, b) => (b.dateAdded ?? 0).compareTo(a.dateAdded ?? 0));
-    return candidates.where((t) => (played[t.id] ?? 0) < 3).take(limit).toList();
+    return candidates
+        .where((t) => (played[t.id] ?? 0) < 3)
+        .take(limit)
+        .toList();
   }
 
   // «Часто пропускаемые»: треки с наибольшим skipCount — можно дать им второй
@@ -2715,7 +2802,8 @@ class PlayerProvider extends ChangeNotifier {
       if (id == null) continue;
       played[id] = (played[id] ?? 0) + 1;
     }
-    final notPlayed = _allTracks.where((t) => !played.containsKey(t.id)).toList();
+    final notPlayed =
+        _allTracks.where((t) => !played.containsKey(t.id)).toList();
     notPlayed.shuffle();
     if (notPlayed.length >= limit) return notPlayed.take(limit).toList();
     final little = _allTracks
@@ -2729,7 +2817,8 @@ class PlayerProvider extends ChangeNotifier {
   /// в локальной библиотеке и создаёт плейлист. Возвращает число найденных
   /// треков (0 — ничего не сопоставилось).
   Future<int> importM3U(String content, {String? name}) async {
-    final lines = const LineSplitter().convert(content)
+    final lines = const LineSplitter()
+        .convert(content)
         .map((l) => l.trim())
         .where((l) => l.isNotEmpty && !l.startsWith('#'))
         .toList();
@@ -2795,7 +2884,8 @@ class PlayerProvider extends ChangeNotifier {
     final idx = _playlists.indexWhere((p) => p.id == playlistId);
     if (idx < 0) return const [];
     final byId = _tracksById;
-    return _playlists[idx].trackIds
+    return _playlists[idx]
+        .trackIds
         .map((id) => byId[id])
         .whereType<AudioTrack>()
         .toList();
@@ -2885,10 +2975,8 @@ class PlayerProvider extends ChangeNotifier {
     }
     final ranked = counts.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-    final result = ranked
-        .take(limit)
-        .map((e) => (genre: e.key, plays: e.value))
-        .toList();
+    final result =
+        ranked.take(limit).map((e) => (genre: e.key, plays: e.value)).toList();
     _topGenresCache[limit] = result;
     return result;
   }
@@ -2988,7 +3076,9 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   Future<void> _extendRadio() async {
-    if (_radioExtending) return; // R2: сам гард (вызывается и из next(), и из onComplete)
+    if (_radioExtending) {
+      return; // R2: сам гард (вызывается и из next(), и из onComplete)
+    }
     _radioExtending = true;
     try {
       final more = buildSmartQueue(count: 30, exclude: _radioUsedIds);
@@ -3029,10 +3119,10 @@ class PlayerProvider extends ChangeNotifier {
 
     final discovery =
         RegExp(r'нов|открыт|незнаком|эксперимент|свеж').hasMatch(p)
-        ? DiscoveryLevel.experimental
-        : (RegExp(r'знаком|любим|классик|привычн').hasMatch(p)
-              ? DiscoveryLevel.familiar
-              : _discoveryLevel);
+            ? DiscoveryLevel.experimental
+            : (RegExp(r'знаком|любим|классик|привычн').hasMatch(p)
+                ? DiscoveryLevel.familiar
+                : _discoveryLevel);
 
     final deepCuts = RegExp(r'малоизвестн|редк|андерграунд|скрыт').hasMatch(p);
 
@@ -3048,7 +3138,7 @@ class PlayerProvider extends ChangeNotifier {
   List<QueueSnapshot> get queueSnapshots => List.unmodifiable(_queueSnapshots);
 
   void _persistSnapshots() {
-    _prefs?.setString(
+    _prefsStore.setString(
       'queue_snapshots',
       jsonEncode(_queueSnapshots.map((s) => s.toJson()).toList()),
     );
@@ -3126,7 +3216,7 @@ class PlayerProvider extends ChangeNotifier {
     _invalidateCategoryCache();
     _allTracks = sortTracks(_allTracks, value);
     if (_prefs != null) {
-      unawaited(_prefs!.setString('sort_order', value.name));
+      unawaited(_prefsStore.setString('sort_order', value.name));
     }
     _rescue?.set('sort_order', value.name);
     _notify('sortOrder');
@@ -3158,26 +3248,24 @@ class PlayerProvider extends ChangeNotifier {
 
   List<String> get artists {
     if (_artistsCache != null) return _artistsCache!;
-    final list =
-        visibleTracks
-            .map((t) => t.artist)
-            .toSet()
-            .where((a) => a.isNotEmpty)
-            .toList()
-          ..sort();
+    final list = visibleTracks
+        .map((t) => t.artist)
+        .toSet()
+        .where((a) => a.isNotEmpty)
+        .toList()
+      ..sort();
     _artistsCache = list;
     return list;
   }
 
   List<String> get albums {
     if (_albumsCache != null) return _albumsCache!;
-    final list =
-        visibleTracks
-            .where((t) => t.album != null && t.album!.isNotEmpty)
-            .map((t) => t.album!)
-            .toSet()
-            .toList()
-          ..sort();
+    final list = visibleTracks
+        .where((t) => t.album != null && t.album!.isNotEmpty)
+        .map((t) => t.album!)
+        .toSet()
+        .toList()
+      ..sort();
     _albumsCache = list;
     return list;
   }
@@ -3227,9 +3315,8 @@ class PlayerProvider extends ChangeNotifier {
   List<AudioTrack> tracksInFolder(String folder) {
     final cache = _folderTracksCache;
     if (cache != null && cache.containsKey(folder)) return cache[folder]!;
-    final list = visibleTracks
-        .where((t) => _folderPathOf(t) == folder)
-        .toList();
+    final list =
+        visibleTracks.where((t) => _folderPathOf(t) == folder).toList();
     (_folderTracksCache ??= {})[folder] = list;
     return list;
   }
@@ -3389,7 +3476,8 @@ class PlayerProvider extends ChangeNotifier {
   void _startMediaStoreWatcher() {
     if (_mediaStoreSubscription != null) return;
     try {
-      _mediaStoreSubscription = _mediaStoreEvents.receiveBroadcastStream().listen(
+      _mediaStoreSubscription =
+          _mediaStoreEvents.receiveBroadcastStream().listen(
         (_) {
           // MediaStore can publish several notifications for a single download.
           // Coalesce them into one scan after the write/import has settled.
@@ -3460,7 +3548,8 @@ class PlayerProvider extends ChangeNotifier {
               .toList();
         });
       } catch (e) {
-        DebugLog.log('loadTracks: изолят недоступен, фолбэк на главный поток', e);
+        DebugLog.log(
+            'loadTracks: изолят недоступен, фолбэк на главный поток', e);
       }
     }
     final songs = await _audioQuery.querySongs(
@@ -3510,10 +3599,16 @@ class PlayerProvider extends ChangeNotifier {
 
   Future<void> _performTrackScan({required bool preparePlayback}) async {
     final raw = await _querySongsRaw();
-    final refreshed = sortTracks(raw.map(_trackFromRaw).toList(), _sortOrder);
-    final changed = !_sameLibrarySnapshot(_allTracks, refreshed);
+    final previous = _allTracks;
+    _allTracks = raw.map(_trackFromRaw).toList();
+    if (_favoritesLoaded) {
+      _reconcileFavoriteMembership();
+      if (_favoritesDirty) unawaited(_saveFavorites());
+    }
+    final refreshed = sortTracks(_allTracks, _sortOrder);
+    final changed = !_sameLibrarySnapshot(previous, refreshed);
+    _allTracks = refreshed;
     if (changed) {
-      _allTracks = refreshed;
       _invalidateFolderCache();
       _invalidateCategoryCache();
       _notifyMediaBrowseChanged();
@@ -3683,8 +3778,8 @@ class PlayerProvider extends ChangeNotifier {
         // B1: новый состав очереди — порядок shuffle пересобираем.
         if (_shuffleMode) _rebuildShuffleOrder();
         _persistQueueSnapshot();
-        _prefs?.setInt('last_index', startIndex);
-        _prefs?.setInt('last_track_id', tracks[startIndex].id); // D1
+        _prefsStore.setInt('last_index', startIndex);
+        _prefsStore.setInt('last_track_id', tracks[startIndex].id); // D1
         // Только окно вокруг старта: маршалинг ~81 трека вместо тысяч.
         await _buildNativeSlice(startIndex, force: true);
         _syncAudioHandlerQueue(currentProviderIndex: startIndex);
@@ -3780,8 +3875,8 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   /// [userInitiated] = false для автоперехода (трек доиграл): в этом случае
-/// «skip» не считается — иначе короткие треки (<25 c) попадали в статистику
-/// пропусков как «не понравившиеся» и портили DJ-очередь.
+  /// «skip» не считается — иначе короткие треки (<25 c) попадали в статистику
+  /// пропусков как «не понравившиеся» и портили DJ-очередь.
   Future<void> next({bool userInitiated = true}) async {
     if (_playlist.isEmpty) return;
 
@@ -3862,6 +3957,7 @@ class PlayerProvider extends ChangeNotifier {
     _shuffleOrder = buildShuffleOrder(n, _currentIndex);
     _shufflePos = _shuffleOrder.isEmpty ? -1 : 0;
   }
+
   /// Корректировка порядка shuffle при вставке `count` треков на позицию
   /// `index` (играть следующими / добавление в конец): индексы >= index
   /// сдвигаются вверх, позиция курсора [_shufflePos] остаётся на месте.
@@ -3972,7 +4068,7 @@ class PlayerProvider extends ChangeNotifier {
         _repeatMode = PlayerRepeatMode.off;
         break;
     }
-    _prefs?.setString('repeat_mode', _repeatMode.name);
+    _prefsStore.setString('repeat_mode', _repeatMode.name);
     _rescue?.set('repeat_mode', _repeatMode.name);
     _applyNativeLoopMode();
     _audioHandler?.setRepeatState(_repeatMode.index);
@@ -3991,7 +4087,7 @@ class PlayerProvider extends ChangeNotifier {
       _shuffleOrder = const [];
       _shufflePos = -1;
     }
-    _prefs?.setBool('shuffle_mode', on);
+    _prefsStore.setBool('shuffle_mode', on);
     _rescue?.set('shuffle_mode', on);
     _audioHandler?.setShuffleState(on);
     _notify('applyShuffle');
@@ -4003,7 +4099,7 @@ class PlayerProvider extends ChangeNotifier {
     if (mode < 0 || mode > 2 || _repeatMode.index == mode) return;
     _repeatTouched = true;
     _repeatMode = PlayerRepeatMode.values[mode];
-    _prefs?.setString('repeat_mode', _repeatMode.name);
+    _prefsStore.setString('repeat_mode', _repeatMode.name);
     _rescue?.set('repeat_mode', _repeatMode.name);
     await _applyNativeLoopMode();
     _audioHandler?.setRepeatState(mode);
@@ -4020,7 +4116,7 @@ class PlayerProvider extends ChangeNotifier {
       _shuffleOrder = const [];
       _shufflePos = -1;
     }
-    _prefs?.setBool('shuffle_mode', _shuffleMode);
+    _prefsStore.setBool('shuffle_mode', _shuffleMode);
     _rescue?.set('shuffle_mode', _shuffleMode);
     _audioHandler?.setShuffleState(_shuffleMode);
     _notify('toggleShuffle');
@@ -4059,8 +4155,8 @@ class PlayerProvider extends ChangeNotifier {
     }
     if (fadeOut != null) _sleepFadeOut = fadeOut;
     if (untilTrackEnd != null) _sleepUntilTrackEnd = untilTrackEnd;
-    _prefs?.setBool('sleep_fade', _sleepFadeOut);
-    _prefs?.setBool('sleep_until_end', _sleepUntilTrackEnd);
+    _prefsStore.setBool('sleep_fade', _sleepFadeOut);
+    _prefsStore.setBool('sleep_until_end', _sleepUntilTrackEnd);
     ++_sleepFadeSeq;
     _sleepWaitingTrackEnd = false;
     _lastSleepTrackFadeVolume = null;
@@ -4084,7 +4180,7 @@ class PlayerProvider extends ChangeNotifier {
       );
     }
     if (fadeOut != null) _sleepFadeOut = fadeOut;
-    _prefs?.setBool('sleep_fade', _sleepFadeOut);
+    _prefsStore.setBool('sleep_fade', _sleepFadeOut);
     ++_sleepFadeSeq;
     _sleepWaitingTrackEnd = false;
     _lastSleepTrackFadeVolume = null;
@@ -4223,7 +4319,7 @@ class PlayerProvider extends ChangeNotifier {
   /// Включение/выключение автобаланса (persist + применение к текущему).
   Future<void> setAutoBalance(bool on) async {
     _autoBalance = on;
-    _prefs?.setBool('auto_balance', on);
+    _prefsStore.setBool('auto_balance', on);
     await _applyBalanceToCurrent();
     _notify('setAutoBalance');
   }
@@ -4231,7 +4327,7 @@ class PlayerProvider extends ChangeNotifier {
   /// Сброс выученных поправок.
   Future<void> resetBalanceFixes() async {
     _trackFix.clear();
-    _prefs?.remove('balance_fix');
+    _prefsStore.remove('balance_fix');
     await _applyBalanceToCurrent();
     _notify('resetBalanceFixes');
   }
@@ -4262,7 +4358,7 @@ class PlayerProvider extends ChangeNotifier {
     if (_trackFix.length > 400) {
       _trackFix.remove(_trackFix.keys.first);
     }
-    _prefs?.setString(
+    _prefsStore.setString(
       'balance_fix',
       jsonEncode(_trackFix.map((k, v) => MapEntry('$k', v))),
     );
@@ -4280,7 +4376,7 @@ class PlayerProvider extends ChangeNotifier {
     final oldMark = _baseVolumeMark;
     final trackId = _currentTrackId;
     _volume = v.clamp(0.0, 1.0);
-    _prefs?.setDouble('volume', _volume);
+    _prefsStore.setDouble('volume', _volume);
     // Учимся только на осмысленной ручной правке во время игры.
     if (_isPlaying) _learnFromVolumeChange(oldMark, _volume, trackId);
     _baseVolumeMark = _volume;
@@ -4303,8 +4399,7 @@ class PlayerProvider extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> addToQueueNext(AudioTrack track) =>
-      addManyToQueueNext([track]);
+  Future<void> addToQueueNext(AudioTrack track) => addManyToQueueNext([track]);
 
   /// Пакетное «играть следующими» (альбом/подборка → в очередь).
   ///
@@ -4641,17 +4736,15 @@ class PlayerProvider extends ChangeNotifier {
     if (name == _lastEqApplied) return;
     _lastEqApplied = name;
     try {
-      final gains =
-          _eqPresetGains[name] ??
+      final gains = _eqPresetGains[name] ??
           _eqPresetGains['Flat (Стандарт)'] ??
           const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
       final params = await _equalizer.parameters;
       final bands = params.bands;
       final target = _resampleGains(gains, bands.length);
       for (var i = 0; i < bands.length; i++) {
-        final clamped = target[i]
-            .clamp(params.minDecibels, params.maxDecibels)
-            .toDouble();
+        final clamped =
+            target[i].clamp(params.minDecibels, params.maxDecibels).toDouble();
         await bands[i].setGain(clamped);
       }
       await _equalizer.setEnabled(true);
@@ -4660,7 +4753,7 @@ class PlayerProvider extends ChangeNotifier {
 
   void setEqualizerPreset(String name) {
     _equalizerPreset = name;
-    _prefs?.setString('eq_preset', name);
+    _prefsStore.setString('eq_preset', name);
     _applyEqualizerPreset(name);
     _notify('setEqualizerPreset');
   }
@@ -4668,7 +4761,7 @@ class PlayerProvider extends ChangeNotifier {
   void toggleXBoost() {
     _xBoost = !_xBoost;
     _xBoostTouched = true;
-    _prefs?.setBool('x_boost', _xBoost);
+    _prefsStore.setBool('x_boost', _xBoost);
     _rescue?.set('x_boost', _xBoost);
     if (debugNoAudioEffects) {
       _notify('toggleXBoost');
@@ -4692,9 +4785,9 @@ class PlayerProvider extends ChangeNotifier {
   /// Поправка применяется только при включённом автобалансе. X-Boost сюда
   /// НЕ входит: он применяется отдельно через LoudnessEnhancer.
   double _effectiveVolumeFor(int trackId) => calculateEffectiveVolume(
-    _volume,
-    _autoBalance ? trackFixFor(trackId) : 1.0,
-  );
+        _volume,
+        _autoBalance ? trackFixFor(trackId) : 1.0,
+      );
 
   void tapRepeatAB() {
     if (_repeatA == null) {
@@ -4738,18 +4831,19 @@ class PlayerProvider extends ChangeNotifier {
     super.dispose();
   }
 }
+
 /// Плоское представление [SongModel] для передачи между изолятами.
 /// Только примитивы и строки — такие Map гарантированно sendable, поэтому
 /// объект плагина не нужно «пересылать» между изолятами.
 Map<dynamic, dynamic> _songToRaw(SongModel song) => {
-  'id': song.id,
-  'title': song.title,
-  'artist': song.artist,
-  'album': song.album,
-  'uri': song.uri,
-  'duration': song.duration,
-  'size': song.size,
-  'dateAdded': song.dateAdded,
-  'data': song.data,
-  'albumId': song.albumId,
-};
+      'id': song.id,
+      'title': song.title,
+      'artist': song.artist,
+      'album': song.album,
+      'uri': song.uri,
+      'duration': song.duration,
+      'size': song.size,
+      'dateAdded': song.dateAdded,
+      'data': song.data,
+      'albumId': song.albumId,
+    };
