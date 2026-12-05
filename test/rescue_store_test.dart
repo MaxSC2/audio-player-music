@@ -77,6 +77,22 @@ void main() {
     expect(store.use('ui_style'), isTrue);
   });
 
+  test('timestamp JSON важнее округлённого mtime файла', () async {
+    SharedPreferences.setMockInitialValues({});
+    mockLoad({
+      ...nativeState(savedAt: 100, prefsSavedAt: 200, prefsHasAny: true),
+      'state': jsonEncode({
+        'version': 1,
+        'savedAt': 300,
+        'values': {'ui_style': 'neon'},
+      }),
+    });
+    final store = RescueStore(channel: channel);
+    await store.load(SharedPreferences.getInstance());
+
+    expect(store.use('ui_style'), isTrue);
+  });
+
   test('flush отправляет полный снимок в нативный канал', () async {
     SharedPreferences.setMockInitialValues({});
     String? savedBody;

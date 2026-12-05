@@ -8,6 +8,7 @@ import android.content.IntentSender
 import android.os.Build
 import android.provider.MediaStore
 import java.io.File
+import org.json.JSONObject
 import com.ryanheise.audioservice.AudioServiceActivity
 import com.example.audio_player.widget.WidgetState
 import com.example.audio_player.widget.WidgetBridge
@@ -275,7 +276,7 @@ class MainActivity : AudioServiceActivity() {
         )
         return mapOf(
             "state" to raw,
-            "savedAt" to file.lastModified(),
+            "savedAt" to rescueSavedAt(raw, file),
             "prefsSavedAt" to prefsSavedAt,
             "prefsHasAny" to prefsHasAny,
             "path" to file.absolutePath,
@@ -299,6 +300,13 @@ class MainActivity : AudioServiceActivity() {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun rescueSavedAt(raw: String?, file: File): Long {
+        val payloadTimestamp = raw?.let {
+            runCatching { JSONObject(it).optLong("savedAt", 0L) }.getOrDefault(0L)
+        } ?: 0L
+        return payloadTimestamp.takeIf { it > 0L } ?: file.lastModified()
     }
 
     private fun appendDiagnostic(line: String) {
