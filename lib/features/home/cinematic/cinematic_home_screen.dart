@@ -29,7 +29,7 @@ class _CinematicHomeScreenState extends State<CinematicHomeScreen>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 9, vsync: this);
+    _tabs = TabController(length: 10, vsync: this);
     _tabs.addListener(_onTab);
   }
 
@@ -78,7 +78,7 @@ class _CinematicHomeScreenState extends State<CinematicHomeScreen>
         children: [
           MiniPlayer(onExpand: () => _expand(context)),
           LibraryBottomNav(
-            current: _tabs.index.clamp(0, 8),
+            current: _tabs.index.clamp(0, 9),
             accent: cinematicAccent(context, trackId),
             onSelect: (i) {
               if (_tabs.index != i) {

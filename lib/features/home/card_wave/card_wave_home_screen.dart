@@ -29,7 +29,7 @@ class _CardWaveHomeScreenState extends State<CardWaveHomeScreen>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 9, vsync: this);
+    _tabs = TabController(length: 10, vsync: this);
     _tabs.addListener(_onTab);
   }
 
@@ -86,7 +86,7 @@ class _CardWaveHomeScreenState extends State<CardWaveHomeScreen>
         children: [
           MiniPlayer(onExpand: () => _openPlayer(context)),
           LibraryBottomNav(
-            current: _tabs.index.clamp(0, 8),
+            current: _tabs.index.clamp(0, 9),
             accent: cardWaveGold,
             onSelect: (index) {
               if (_tabs.index != index) {

@@ -544,106 +544,115 @@ class PlayerProvider extends ChangeNotifier {
   );
 
   Future<bool> deleteTrack(AudioTrack track) async {
+    return await deleteTracks([track]) == 1;
+  }
+
+  /// Delete a selected batch with one Android system confirmation when the
+  /// platform provides MediaStore.createDeleteRequest.
+  Future<int> deleteTracks(Iterable<AudioTrack> tracks) async {
+    final requested = <int, AudioTrack>{
+      for (final track in tracks) track.id: track,
+    };
+    if (requested.isEmpty) return 0;
+
     try {
-      final path = track.data ?? track.uri;
-      if (path.isEmpty) return false;
-      final ok = await _deleteChannel.invokeMethod<bool>('deleteTrack', {
-            // id — это MediaStore _ID (надёжнее пути); path — фолбэк.
-            'id': track.id,
-            'path': path,
-          }) ??
-          false;
-      if (!ok) return false;
-
-      final deletedId = track.id;
-      _allTracks.removeWhere((t) => t.id == deletedId);
-      _invalidateFolderCache();
-      _invalidateCategoryCache();
-      _favoriteIds.removeWhere((id) => id == deletedId);
-      _favoriteKeys.remove(favoriteKeyForTrack(track));
-      for (var i = 0; i < _playlists.length; i++) {
-        final ids =
-            _playlists[i].trackIds.where((id) => id != deletedId).toList();
-        if (ids.length != _playlists[i].trackIds.length) {
-          _playlists[i] = _playlists[i].copyWith(trackIds: ids);
-        }
+      final deletedIds = await _deleteChannel.invokeListMethod<int>(
+            'deleteTracks',
+            {
+              'ids': requested.keys.toList(growable: false),
+              'paths': [
+                for (final track in requested.values) track.data ?? track.uri,
+              ],
+            },
+          ) ??
+          const <int>[];
+      var deletedCount = 0;
+      for (final id in deletedIds.toSet()) {
+        final track = requested[id];
+        if (track == null) continue;
+        await _removeDeletedTrackFromLibrary(track);
+        deletedCount++;
       }
+      return deletedCount;
+    } catch (_) {
+      return 0;
+    }
+  }
 
-      final queueIndex = _playlist.indexWhere((t) => t.id == deletedId);
-      if (queueIndex >= 0) {
-        final wasCurrent = queueIndex == _currentIndex;
-        final wasPlaying = _isPlaying;
-        _playlist.removeAt(queueIndex);
-        _adjustShuffleOrderForRemove(queueIndex);
+  Future<void> _removeDeletedTrackFromLibrary(AudioTrack track) async {
+    final deletedId = track.id;
+    _allTracks.removeWhere((t) => t.id == deletedId);
+    _invalidateFolderCache();
+    _invalidateCategoryCache();
+    _favoriteIds.removeWhere((id) => id == deletedId);
+    _favoriteKeys.remove(favoriteKeyForTrack(track));
+    for (var i = 0; i < _playlists.length; i++) {
+      final ids =
+          _playlists[i].trackIds.where((id) => id != deletedId).toList();
+      if (ids.length != _playlists[i].trackIds.length) {
+        _playlists[i] = _playlists[i].copyWith(trackIds: ids);
+      }
+    }
 
-        if (_playlist.isEmpty) {
-          // Удалили последний трек очереди — только тогда останавливаемся.
-          _repeatA = null;
-          _repeatB = null;
-          await _audioPlayer.stop();
-          _isPlaying = false;
-          _position = Duration.zero;
-          _duration = Duration.zero;
-          _currentIndex = -1;
-          await _rebuildPlaylist();
-        } else if (wasCurrent) {
-          // ВАЖНО: удаление играющего трека НЕ сбрасывает очередь в начало.
-          // Продолжаем с трека, вставшего на освободившееся место (или с
-          // нового последнего, если удалили последний трек).
-          _repeatA = null;
-          _repeatB = null;
-          final nextIndex =
-              queueIndex < _playlist.length ? queueIndex : _playlist.length - 1;
-          _currentIndex = nextIndex;
-          _position = Duration.zero;
-          _duration = Duration(milliseconds: _playlist[nextIndex].duration);
-          // Очередь изменилась — форсированно пересобираем нативное окно,
-          // иначе в нём останется удалённый файл и индексы разъедутся.
-          await _rebuildPlaylist();
-          if (wasPlaying) {
-            await playAt(nextIndex);
+    final queueIndex = _playlist.indexWhere((t) => t.id == deletedId);
+    if (queueIndex >= 0) {
+      final wasCurrent = queueIndex == _currentIndex;
+      final wasPlaying = _isPlaying;
+      _playlist.removeAt(queueIndex);
+      _adjustShuffleOrderForRemove(queueIndex);
+
+      if (_playlist.isEmpty) {
+        _repeatA = null;
+        _repeatB = null;
+        await _audioPlayer.stop();
+        _isPlaying = false;
+        _position = Duration.zero;
+        _duration = Duration.zero;
+        _currentIndex = -1;
+        await _rebuildPlaylist();
+      } else if (wasCurrent) {
+        _repeatA = null;
+        _repeatB = null;
+        final nextIndex =
+            queueIndex < _playlist.length ? queueIndex : _playlist.length - 1;
+        _currentIndex = nextIndex;
+        _position = Duration.zero;
+        _duration = Duration(milliseconds: _playlist[nextIndex].duration);
+        await _rebuildPlaylist();
+        if (wasPlaying) await playAt(nextIndex);
+      } else {
+        if (queueIndex < _currentIndex) _currentIndex -= 1;
+        final local = queueIndex - _nativeOffset;
+        final inWindow = local >= 0 && local < _nativeLength;
+        if (inWindow) {
+          _switchingSource = true;
+          try {
+            await _audioPlayer.removeAudioSourceAt(local);
+            _nativeLength -= 1;
+            _lastEventIndex = _currentIndex;
+            _syncAudioHandlerQueue();
+          } catch (_) {
+            await _rebuildPlaylist();
+          } finally {
+            _switchingSource = false;
           }
         } else {
-          if (queueIndex < _currentIndex) {
-            // Удалили трек до текущего — сдвигаем индекс, играющий трек
-            // продолжает без рывка и без перезапуска очереди.
-            _currentIndex -= 1;
-          }
-          final local = queueIndex - _nativeOffset;
-          final inWindow = local >= 0 && local < _nativeLength;
-          if (inWindow) {
-            _switchingSource = true;
-            try {
-              await _audioPlayer.removeAudioSourceAt(local);
-              _nativeLength -= 1;
-              _lastEventIndex = _currentIndex;
-              _syncAudioHandlerQueue();
-            } catch (_) {
-              await _rebuildPlaylist();
-            } finally {
-              _switchingSource = false;
-            }
-          } else {
-            await _rebuildPlaylist();
-          }
+          await _rebuildPlaylist();
         }
       }
-
-      if (!_favoritesLoaded) {
-        _pendingFavoriteOps.add((
-          id: deletedId,
-          key: favoriteKeyForTrack(track),
-          favorite: false,
-        ));
-      }
-      await _saveFavorites();
-      await _savePlaylists();
-      _notifyMediaBrowseChanged();
-      _notify('deleteTrack');
-      return true;
-    } catch (_) {
-      return false;
     }
+
+    if (!_favoritesLoaded) {
+      _pendingFavoriteOps.add((
+        id: deletedId,
+        key: favoriteKeyForTrack(track),
+        favorite: false,
+      ));
+    }
+    await _saveFavorites();
+    await _savePlaylists();
+    _notifyMediaBrowseChanged();
+    _notify('deleteTrack');
   }
 
   /// FPS-оверлей для замера лагов (Настройки → Диагностика).
