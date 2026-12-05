@@ -26,9 +26,10 @@ import '../../core/selection_range.dart';
 import '../../core/ui_style.dart';
 import '../../widgets/artwork_palette.dart';
 import 'smart_playlists_sheet.dart';
+import 'duplicate_tracks_tab.dart';
 
-/// Shared library content: search, 6 tabs (tracks, playlists, albums,
-/// artists, folders, favorites), sort, grid toggle, multi-select.
+/// Shared library content: tracks, collections, history, categories and
+/// duplicate candidates, with shared search, sorting and multi-select tools.
 /// Used by both the simple and the 3D cover flow home screens.
 class LibraryTabs extends StatefulWidget {
   final bool threeD;
@@ -90,7 +91,7 @@ class _LibraryTabsState extends State<LibraryTabs>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _tabController =
-        widget.controller ?? TabController(length: 9, vsync: this);
+        widget.controller ?? TabController(length: 10, vsync: this);
     _tabController.addListener(_onTabChanged);
     _albumGridView =
         context.read<UiStyleController>().style == PlayerUIStyle.cardWave;
@@ -235,7 +236,7 @@ class _LibraryTabsState extends State<LibraryTabs>
 
     return Column(
       children: [
-        _buildHeaderRow(player),
+        if (_tabController.index != 9) _buildHeaderRow(player),
         if (widget.showTabBar)
           TabBar(
           controller: _tabController,
@@ -272,6 +273,10 @@ class _LibraryTabsState extends State<LibraryTabs>
               text: 'Категории',
               icon: Icon(Icons.category_rounded, size: 18),
             ),
+            Tab(
+              text: 'Дубли',
+              icon: Icon(Icons.content_copy_rounded, size: 18),
+            ),
           ],
         ),
         Expanded(
@@ -297,6 +302,7 @@ class _LibraryTabsState extends State<LibraryTabs>
                     _buildHistoryList(player, style, swAccent),
                     MusicDnaTab(neon: widget.neon),
                     CategoryTab(neon: widget.neon),
+                    const DuplicateTracksTab(),
                   ],
                 ),
         ),

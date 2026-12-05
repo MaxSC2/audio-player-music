@@ -3,10 +3,10 @@ import 'package:flutter/material.dart';
 import '../now_playing/cinematic/cinematic_player_body.dart';
 
 /// Компактная нижняя навигация библиотеки: пять крупных целей вместо
-/// горизонтального скролла из девяти вкладок. Редкие разделы собраны
+/// горизонтального скролла из десяти вкладок. Редкие разделы собраны
 /// в шторке «Ещё», поэтому ничего не теряется и не обрезается.
 class LibraryBottomNav extends StatelessWidget {
-  /// Индекс вкладки LibraryTabs (0..8).
+  /// Индекс вкладки LibraryTabs (0..9).
   final int current;
   final Color accent;
   final ValueChanged<int> onSelect;
@@ -28,6 +28,7 @@ class LibraryBottomNav extends StatelessWidget {
     Icons.history_rounded,
     Icons.fingerprint_rounded,
     Icons.category_rounded,
+    Icons.content_copy_rounded,
   ];
   static const _labels = [
     'Треки',
@@ -39,10 +40,11 @@ class LibraryBottomNav extends StatelessWidget {
     'История',
     'DNA',
     'Категории',
+    'Дубли',
   ];
 
   static const _primary = [0, 1, 2, 3];
-  static const _secondary = [4, 5, 6, 7, 8];
+  static const _secondary = [4, 5, 6, 7, 8, 9];
 
   bool get _moreActive => _secondary.contains(current);
 

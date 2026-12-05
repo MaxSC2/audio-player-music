@@ -20,6 +20,8 @@ class MainActivity : AudioServiceActivity() {
 
     /** Ожидающий ответ Dart-вызова deleteTrack (ждём подтверждения в диалоге). */
     private var pendingDeleteResult: MethodChannel.Result? = null
+    private var pendingBatchDeleteResult: MethodChannel.Result? = null
+    private var pendingBatchDeleteIds: List<Long> = emptyList()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -39,6 +41,18 @@ class MainActivity : AudioServiceActivity() {
                             onDeleteRequested(id, path, result)
                         } else {
                             result.success(deleteImmediately(id, path))
+                        }
+                    }
+                    "deleteTracks" -> {
+                        val ids = call.argument<List<Number>>("ids")
+                            ?.map { it.toLong() }
+                            ?: emptyList()
+                        val paths = call.argument<List<String>>("paths")
+                            ?: emptyList()
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            onDeleteBatchRequested(ids, paths, result)
+                        } else {
+                            result.success(deleteImmediatelyBatch(ids, paths))
                         }
                     }
                     else -> result.notImplemented()
@@ -133,7 +147,7 @@ class MainActivity : AudioServiceActivity() {
             result.success(false)
             return
         }
-        if (pendingDeleteResult != null) {
+        if (pendingDeleteResult != null || pendingBatchDeleteResult != null) {
             // Уже открыт один диалог — второй запрос не поддерживаем.
             result.success(false)
             return
@@ -155,9 +169,61 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
+    /** Android 11+: request one system confirmation for the selected files. */
+    private fun onDeleteBatchRequested(
+        ids: List<Long>,
+        paths: List<String>,
+        result: MethodChannel.Result,
+    ) {
+        if (pendingDeleteResult != null || pendingBatchDeleteResult != null) {
+            result.success(emptyList<Long>())
+            return
+        }
+        val resolved = ids.mapIndexedNotNull { index, id ->
+            val path = paths.getOrNull(index)
+            getMediaUri(id, path)?.let { id to it }
+        }
+        if (resolved.isEmpty()) {
+            result.success(emptyList<Long>())
+            return
+        }
+        try {
+            val request = MediaStore.createDeleteRequest(
+                contentResolver,
+                resolved.map { it.second },
+            )
+            pendingBatchDeleteIds = resolved.map { it.first }
+            pendingBatchDeleteResult = result
+            startIntentSenderForResult(
+                request.intentSender,
+                DELETE_REQUEST_CODE,
+                null,
+                0,
+                0,
+                0,
+            )
+        } catch (_: Exception) {
+            pendingBatchDeleteIds = emptyList()
+            pendingBatchDeleteResult = null
+            result.success(emptyList<Long>())
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == DELETE_REQUEST_CODE) {
+            val batch = pendingBatchDeleteResult
+            if (batch != null) {
+                val ids = if (resultCode == android.app.Activity.RESULT_OK) {
+                    pendingBatchDeleteIds
+                } else {
+                    emptyList()
+                }
+                pendingBatchDeleteResult = null
+                pendingBatchDeleteIds = emptyList()
+                batch.success(ids)
+                return
+            }
             val pending = pendingDeleteResult
             pendingDeleteResult = null
             pending?.success(resultCode == android.app.Activity.RESULT_OK)
@@ -172,6 +238,23 @@ class MainActivity : AudioServiceActivity() {
         } catch (e: Exception) {
             false
         }
+    }
+
+    /** Android 10 and below: delete each selected MediaStore row directly. */
+    private fun deleteImmediatelyBatch(ids: List<Long>, paths: List<String>): List<Long> {
+        val deleted = mutableListOf<Long>()
+        ids.forEachIndexed { index, id ->
+            val path = paths.getOrNull(index)
+            try {
+                val uri = getMediaUri(id, path)
+                if (uri != null && contentResolver.delete(uri, null, null) > 0) {
+                    deleted.add(id)
+                }
+            } catch (_: Exception) {
+                // Keep successfully deleted items in the result if one row fails.
+            }
+        }
+        return deleted
     }
 
     /**

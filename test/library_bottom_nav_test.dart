@@ -36,7 +36,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    for (final label in ['Папки', 'Избранное', 'История', 'DNA', 'Категории']) {
+    for (final label in [
+      'Папки',
+      'Избранное',
+      'История',
+      'DNA',
+      'Категории',
+      'Дубли',
+    ]) {
       expect(find.text(label), findsOneWidget);
     }
 
