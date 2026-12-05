@@ -18,6 +18,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab> {
   final Set<int> _selectedIds = <int>{};
   bool _deleting = false;
   bool _refreshing = false;
+  bool _sameSizeOnly = false;
   int? _groupsEpoch;
   List<DuplicateTrackGroup> _cachedGroups = const <DuplicateTrackGroup>[];
 
@@ -29,7 +30,10 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab> {
       _groupsEpoch = dataEpoch;
       _cachedGroups = findDuplicateGroups(player.allTracks);
     }
-    final groups = _cachedGroups;
+    final allGroups = _cachedGroups;
+    final sameSizeGroups =
+        allGroups.where((group) => group.sameKnownSize).toList(growable: false);
+    final groups = _sameSizeOnly ? sameSizeGroups : allGroups;
     final availableIds = player.allTracks.map((track) => track.id).toSet();
     final selectedCount = _selectedIds.where(availableIds.contains).length;
     final duplicateCount = groups.fold<int>(
@@ -50,7 +54,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      groups.isEmpty
+                      allGroups.isEmpty
                           ? 'Дубликаты не найдены'
                           : '${groups.length} групп · $duplicateCount файлов',
                       style: TextStyle(
@@ -87,15 +91,53 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Совпадают название и исполнитель, длительность — с допуском 2 с. '
-                'Это кандидаты по тегам, аудиофайлы побайтово не сравниваются. '
-                'Ничего не удаляется без вашего выбора.',
+                _sameSizeOnly
+                    ? 'Показаны группы с одинаковыми названием, исполнителем, '
+                        'похожей длительностью и размером файлов. Содержимое '
+                        'аудио не сверяется побайтово.'
+                    : 'Группы совпадают по названию и исполнителю; допуск '
+                        'длительности — 2 с. Файлы с одинаковым размером можно '
+                        'отобрать отдельно.',
                 style: TextStyle(
                   color: AppTheme.textSecondary,
                   fontSize: 12,
                   height: 1.35,
                 ),
               ),
+              if (allGroups.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ChoiceChip(
+                      label: Text('Все кандидаты (${allGroups.length})'),
+                      selected: !_sameSizeOnly,
+                      onSelected:
+                          _sameSizeOnly ? (_) => _setSizeFilter(false) : null,
+                    ),
+                    ChoiceChip(
+                      label:
+                          Text('Одинаковый размер (${sameSizeGroups.length})'),
+                      selected: _sameSizeOnly,
+                      onSelected: !_sameSizeOnly && sameSizeGroups.isNotEmpty
+                          ? (_) => _setSizeFilter(true)
+                          : null,
+                    ),
+                  ],
+                ),
+                if (_sameSizeOnly && sameSizeGroups.isNotEmpty)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: _deleting
+                          ? null
+                          : () => _selectCopies(sameSizeGroups),
+                      icon:
+                          const Icon(Icons.library_add_check_rounded, size: 17),
+                      label: const Text('Выбрать копии, оставить первую'),
+                    ),
+                  ),
+              ],
             ],
           ),
         ),
@@ -115,7 +157,9 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'Похожих записей в медиатеке нет',
+                      _sameSizeOnly
+                          ? 'Нет групп с одинаковым размером файлов'
+                          : 'Похожих записей в медиатеке нет',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: AppTheme.textSecondary),
                     ),
@@ -189,6 +233,24 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab> {
           ),
       ],
     );
+  }
+
+  void _setSizeFilter(bool sameSizeOnly) {
+    setState(() {
+      _sameSizeOnly = sameSizeOnly;
+      _selectedIds.clear();
+    });
+  }
+
+  void _selectCopies(List<DuplicateTrackGroup> groups) {
+    setState(() {
+      _selectedIds
+        ..clear()
+        ..addAll(
+          groups
+              .expand((group) => group.tracks.skip(1).map((track) => track.id)),
+        );
+    });
   }
 
   Future<void> _refreshLibrary() async {
