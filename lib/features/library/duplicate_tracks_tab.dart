@@ -4,10 +4,14 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/format_bytes.dart';
+import '../../models/acoustic_fingerprint.dart';
 import '../../models/audio_track.dart';
 import '../../models/auto_organizer.dart';
 import '../../models/duplicate_report.dart';
 import '../../providers/player_provider.dart';
+import '../../services/acoustic_fingerprint_cache.dart';
+import '../../services/acoustic_fingerprint_service.dart';
+import '../../services/acoustic_scanner.dart';
 import '../../services/duplicate_scanner.dart';
 import '../../services/media_hash_cache.dart';
 import '../../services/media_hash_service.dart';
@@ -28,11 +32,13 @@ class DuplicateTracksTab extends StatefulWidget {
   State<DuplicateTracksTab> createState() => _DuplicateTracksTabState();
 }
 
-enum _DuplicateMode { exact, review }
+enum _DuplicateMode { exact, review, acoustic }
 
 class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     with AutomaticKeepAliveClientMixin {
   static const MediaHashService _hashService = MediaHashService();
+  static const AcousticFingerprintService _acousticService =
+      AcousticFingerprintService();
 
   final Set<int> _selectedIds = <int>{};
 
@@ -49,14 +55,40 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   bool _refreshing = false;
   _DuplicateMode _mode = _DuplicateMode.exact;
 
+  AcousticFingerprintCache? _acousticCache;
+  AcousticScanReport? _acousticReport;
+  AcousticScanProgress? _acousticProgress;
+  int _acousticGeneration = 0;
+  bool _acousticScanning = false;
+  bool _acousticCancelling = false;
+  bool _acousticCancelRequested = false;
+  int? _acousticEpoch;
+  bool? _acousticAvailable;
+  DateTime? _acousticStartedAt;
+
   @override
   bool get wantKeepAlive => true;
 
-  bool get _busy => _deleting || _moving;
+  bool get _busy => _deleting || _moving || _acousticScanning;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_checkAcousticAvailability());
+  }
+
+  Future<void> _checkAcousticAvailability() async {
+    final available = await _acousticService.isAvailable();
+    if (!mounted) return;
+    setState(() => _acousticAvailable = available);
+  }
 
   @override
   void dispose() {
     _scanGeneration++;
+    _acousticGeneration++;
+    _acousticCancelRequested = true;
+    unawaited(_acousticService.cancel());
     super.dispose();
   }
 
@@ -66,6 +98,18 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     final dataEpoch = context.select<PlayerProvider, int>((p) => p.dataEpoch);
     final player = context.read<PlayerProvider>();
     final tracks = player.allTracks;
+
+    if (_acousticEpoch != null && dataEpoch != _acousticEpoch) {
+      _acousticReport = null;
+      _acousticProgress = null;
+      _acousticScanning = false;
+      _acousticCancelling = false;
+      _acousticCancelRequested = true;
+      _acousticStartedAt = null;
+      _acousticEpoch = null;
+      _acousticGeneration++;
+      unawaited(_acousticService.cancel());
+    }
 
     if (dataEpoch != _reportEpoch) {
       _selectedIds.clear();
@@ -78,7 +122,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     final report = _report;
     final exact = report?.exactGroups ?? const <ExactDuplicateGroup>[];
     final review = report?.reviewGroups ?? const <ReviewDuplicateGroup>[];
-    if (report != null && !_scanning) {
+    if (report != null && !_scanning && _mode != _DuplicateMode.acoustic) {
       if (_mode == _DuplicateMode.exact && exact.isEmpty && review.isNotEmpty) {
         // После завершения скана переключаем пустую категорию на непустую.
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -89,11 +133,26 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       }
     }
 
+    final acousticMode = _mode == _DuplicateMode.acoustic;
     return Column(
       children: [
         _buildHeader(context, player, tracks, report),
         const Divider(height: 1),
-        if (_scanning)
+        if (acousticMode) ...<Widget>[
+          if (_acousticScanning)
+            _buildAcousticProgress()
+          else if (tracks.isEmpty)
+            Expanded(
+              child: _emptyState(
+                'В медиатеке нет треков',
+                Icons.library_music_outlined,
+              ),
+            )
+          else if (_acousticReport == null)
+            _buildAcousticIntro(player, tracks)
+          else
+            Expanded(child: _buildAcousticGroups(player, _acousticReport!)),
+        ] else if (_scanning)
           _buildScanProgress()
         else if (tracks.isEmpty)
           Expanded(
@@ -113,10 +172,18 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
           )
         else
           Expanded(child: _buildGroups(report)),
-        if (report != null && _selectedIds.isNotEmpty && !_scanning)
-          _buildSelectionBar(player, report),
+        if (_selectedIds.isNotEmpty && !_scanning && !_acousticScanning)
+          _buildSelectionBar(player),
       ],
     );
+  }
+
+  String get _acousticCardSubtitle {
+    if (_acousticCancelling) return 'останавливаем…';
+    if (_acousticScanning) return 'идёт проверка…';
+    final report = _acousticReport;
+    if (report == null) return 'сравнение самого звука, а не тегов';
+    return '${report.groups.length} групп · ${report.fileCount} файлов';
   }
 
   String _toleranceLabel(int milliseconds) {
@@ -128,6 +195,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   void _scheduleScan(int epoch, int trackCount) {
     if (_autoScanPaused ||
         _scanning ||
+        _acousticScanning ||
         _scheduledEpoch == epoch ||
         trackCount == 0) {
       return;
@@ -135,7 +203,15 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     _scheduledEpoch = epoch;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_scheduledEpoch != epoch || _scanning || _reportEpoch == epoch) return;
+      if (_scheduledEpoch != epoch || _scanning || _reportEpoch == epoch) {
+        return;
+      }
+      if (_acousticScanning) {
+        // Освободим эпоху: после акустического скана build снова запланирует
+        // проверку SHA-256.
+        _scheduledEpoch = null;
+        return;
+      }
       unawaited(_startScan(epoch));
     });
   }
@@ -257,14 +333,17 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
               ),
               IconButton(
                 tooltip: 'Собрать медиатеку в одну папку',
-                onPressed: _busy
-                    ? null
-                    : () => MediaOrganizerScreen.open(context),
+                onPressed:
+                    _busy ? null : () => MediaOrganizerScreen.open(context),
                 icon: const Icon(Icons.drive_file_move_rounded),
               ),
               IconButton(
-                tooltip: _scanning ? 'Идёт проверка' : 'Проверить содержимое',
-                onPressed: _scanning
+                tooltip: _scanning
+                    ? 'Идёт проверка'
+                    : _acousticScanning
+                        ? 'Дождитесь акустического скана'
+                        : 'Проверить содержимое',
+                onPressed: _scanning || _acousticScanning
                     ? null
                     : () {
                         setState(() {
@@ -294,6 +373,8 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
           Text(
             '100% — только совпадение размера и SHA-256 содержимого. '
             'Похожие теги без совпадения байтов требуют ручной проверки. '
+            '«Похоже по звуку» — отдельный ручной скан: до 90 секунд на трек, '
+            'файлы не удаляются автоматически. '
             'Допуск длительности: ${_toleranceLabel(player.duplicateToleranceMs)}.',
             style: TextStyle(
               color: AppTheme.textSecondary,
@@ -315,7 +396,10 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
                     icon: Icons.verified_rounded,
                     accent: AppTheme.accentCyan,
                     selected: _mode == _DuplicateMode.exact,
-                    onTap: () => setState(() => _mode = _DuplicateMode.exact),
+                    onTap: () => setState(() {
+                      _mode = _DuplicateMode.exact;
+                      _selectedIds.clear();
+                    }),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -329,7 +413,10 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
                     icon: Icons.help_outline_rounded,
                     accent: AppTheme.accentAmber,
                     selected: _mode == _DuplicateMode.review,
-                    onTap: () => setState(() => _mode = _DuplicateMode.review),
+                    onTap: () => setState(() {
+                      _mode = _DuplicateMode.review;
+                      _selectedIds.clear();
+                    }),
                   ),
                 ),
               ],
@@ -350,6 +437,21 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
               ),
             ),
           ],
+          const SizedBox(height: 8),
+          _CategoryCard(
+            title: 'Похоже по звуку',
+            subtitle: _acousticCardSubtitle,
+            trailing: _acousticReport == null
+                ? 'ручной скан'
+                : 'совпадение от ${_acousticReport!.thresholdLabel}',
+            icon: Icons.graphic_eq_rounded,
+            accent: AppTheme.accent,
+            selected: _mode == _DuplicateMode.acoustic,
+            onTap: () => setState(() {
+              _mode = _DuplicateMode.acoustic;
+              _selectedIds.clear();
+            }),
+          ),
         ],
       ),
     );
@@ -410,6 +512,488 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     );
   }
 
+  Future<void> _startAcousticScan(PlayerProvider player) async {
+    if (_acousticScanning || _scanning) return;
+    final tracks = player.allTracks;
+    if (tracks.isEmpty) return;
+
+    var available = _acousticAvailable;
+    if (available == null) {
+      available = await _acousticService.isAvailable();
+      if (!mounted) return;
+      setState(() => _acousticAvailable = available);
+    }
+    if (!mounted) return;
+    if (available != true) {
+      showNeonSnack(
+        context,
+        'Акустический движок недоступен на этом устройстве',
+        icon: Icons.memory_rounded,
+        accent: AppTheme.accentAmber,
+      );
+      return;
+    }
+
+    final generation = ++_acousticGeneration;
+    final previousReport = _acousticReport;
+    final epoch = player.dataEpoch;
+    setState(() {
+      _acousticScanning = true;
+      _acousticCancelling = false;
+      _acousticCancelRequested = false;
+      _acousticEpoch = epoch;
+      _acousticProgress = AcousticScanProgress(
+        checked: 0,
+        total: tracks.length,
+      );
+      _acousticStartedAt = DateTime.now();
+    });
+
+    try {
+      final cache = _acousticCache ??= await AcousticFingerprintCache.open();
+      if (!mounted || generation != _acousticGeneration) return;
+      final report = await scanAcousticDuplicates(
+        tracks: tracks,
+        fingerprinter: (
+          track, {
+          maxSeconds = AcousticFingerprintService.defaultMaxSeconds,
+        }) =>
+            _acousticService.fingerprint(track, maxSeconds: maxSeconds),
+        grouper: (fingerprints, durationsMs) => _acousticService.group(
+          fingerprints: fingerprints,
+          durationsMs: durationsMs,
+        ),
+        similarity: _acousticService.similarity,
+        cache: cache,
+        onProgress: (progress) {
+          if (!mounted || generation != _acousticGeneration) return;
+          setState(() => _acousticProgress = progress);
+        },
+        isCancelled: () =>
+            !mounted ||
+            generation != _acousticGeneration ||
+            _acousticCancelRequested,
+      );
+      if (!mounted || generation != _acousticGeneration) return;
+      setState(() {
+        _acousticScanning = false;
+        _acousticCancelling = false;
+        _acousticProgress = null;
+        _acousticStartedAt = null;
+        _acousticReport = report ?? previousReport;
+      });
+    } catch (_) {
+      if (!mounted || generation != _acousticGeneration) return;
+      setState(() {
+        _acousticScanning = false;
+        _acousticCancelling = false;
+        _acousticProgress = null;
+        _acousticStartedAt = null;
+      });
+      showNeonSnack(
+        context,
+        'Не удалось выполнить акустический скан',
+        icon: Icons.error_outline_rounded,
+        accent: AppTheme.accentPink,
+      );
+    }
+  }
+
+  void _cancelAcousticScan() {
+    if (!_acousticScanning || _acousticCancelling) return;
+    setState(() => _acousticCancelling = true);
+    _acousticCancelRequested = true;
+    unawaited(_acousticService.cancel());
+  }
+
+  String _formatElapsed(Duration elapsed) {
+    final seconds = elapsed.inSeconds;
+    if (seconds < 60) return '$seconds с';
+    final minutes = seconds ~/ 60;
+    final rest = seconds % 60;
+    return '$minutes мин ${rest.toString().padLeft(2, '0')} с';
+  }
+
+  Widget _acousticPoint(IconData icon, String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: AppTheme.accent),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                color: AppTheme.textSecondary,
+                fontSize: 12,
+                height: 1.4,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAcousticIntro(PlayerProvider player, List<AudioTrack> tracks) {
+    final cacheCount = _acousticCache?.length ?? 0;
+    final available = _acousticAvailable;
+    final blockedBySha = _scanning;
+    return Expanded(
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
+        children: [
+          Icon(Icons.graphic_eq_rounded, size: 46, color: AppTheme.accent),
+          const SizedBox(height: 12),
+          Text(
+            'Похоже по звуку',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: AppTheme.textPrimary,
+              fontWeight: FontWeight.w700,
+              fontSize: 18,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Сравнивает само аудио, а не теги и не SHA-256. '
+            'Находит одну и ту же запись в MP3, FLAC и других форматах, '
+            'даже если теги или битрейт различаются.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: AppTheme.textSecondary,
+              fontSize: 12,
+              height: 1.45,
+            ),
+          ),
+          const SizedBox(height: 20),
+          _acousticPoint(
+            Icons.timer_outlined,
+            'На каждом треке считается отпечаток до 90 секунд. '
+            'Первый скан 1000 треков обычно занимает 10–30 минут; '
+            'лучше запускать на зарядке.',
+          ),
+          _acousticPoint(
+            Icons.bolt_rounded,
+            'Повторный скан проверяет только новые и изменённые файлы: '
+            'готовые отпечатки берутся из кэша.',
+          ),
+          _acousticPoint(
+            Icons.shield_outlined,
+            'Файлы не удаляются и не перемещаются. Результат — только '
+            'группы-кандидаты для ручной проверки.',
+          ),
+          _acousticPoint(
+            Icons.hearing_disabled_rounded,
+            'Каверы, ремиксы и live-версии могут не совпасть или совпасть '
+            'с низкой уверенностью. Это нормально.',
+          ),
+          const SizedBox(height: 8),
+          if (available == false)
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppTheme.accentAmber.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: AppTheme.accentAmber.withValues(alpha: 0.45),
+                ),
+              ),
+              child: Text(
+                'Акустический движок не загрузился. В этой сборке нет '
+                'native-библиотеки или платформа не поддерживается.',
+                style: TextStyle(
+                  color: AppTheme.accentAmber,
+                  fontSize: 12,
+                  height: 1.4,
+                ),
+              ),
+            )
+          else if (available == null)
+            Row(
+              children: [
+                const SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  'Проверяем акустический движок…',
+                  style: TextStyle(color: AppTheme.textMuted, fontSize: 12),
+                ),
+              ],
+            )
+          else
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed:
+                    blockedBySha ? null : () => _startAcousticScan(player),
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: Text(
+                  cacheCount > 0
+                      ? 'Проверить новые и изменённые'
+                      : 'Проверить звук',
+                ),
+              ),
+            ),
+          if (blockedBySha) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Сначала завершится проверка SHA-256. После неё кнопка станет '
+              'доступна.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
+            ),
+          ],
+          if (cacheCount > 0) ...[
+            const SizedBox(height: 10),
+            Text(
+              'В кэше уже $cacheCount отпечатков. '
+              'Неизменённые файлы повторно не читаются.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Text(
+            'Найдено файлов: ${tracks.length}. '
+            'Скан запускается только вручную.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAcousticProgress() {
+    final progress = _acousticProgress;
+    final total = progress?.total ?? 0;
+    final checked = progress?.checked ?? 0;
+    final elapsed = _acousticStartedAt == null
+        ? null
+        : DateTime.now().difference(_acousticStartedAt!);
+    final details = <String>[
+      if ((progress?.fromCache ?? 0) > 0) 'из кэша ${progress!.fromCache}',
+      if ((progress?.failed ?? 0) > 0) 'ошибок ${progress!.failed}',
+      if (elapsed != null) 'прошло ${_formatElapsed(elapsed)}',
+    ];
+    return Expanded(
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.graphic_eq_rounded, size: 46, color: AppTheme.accent),
+              const SizedBox(height: 16),
+              Text(
+                _acousticCancelling
+                    ? 'Останавливаем скан…'
+                    : total == 0
+                        ? 'Готовим акустический скан…'
+                        : 'Слушаем треки: $checked из $total',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Считаем отпечаток первых 90 секунд в 1–2 потока. '
+                'Не закрывайте приложение: Android может остановить скан '
+                'при нехватке памяти.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 14),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: LinearProgressIndicator(
+                  value: progress?.fraction,
+                  minHeight: 8,
+                  backgroundColor: AppTheme.surfaceLight,
+                  color: AppTheme.accent,
+                ),
+              ),
+              if (progress?.currentTitle != null && total > 0) ...[
+                const SizedBox(height: 12),
+                Text(
+                  progress!.currentTitle!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                ),
+              ],
+              if (details.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  details.join(' · '),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
+                ),
+              ],
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: _acousticCancelling ? null : _cancelAcousticScan,
+                child: Text(
+                  _acousticCancelling ? 'Останавливаем…' : 'Отмена',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAcousticGroups(
+    PlayerProvider player,
+    AcousticScanReport report,
+  ) {
+    if (!report.hasGroups) {
+      return _emptyState(
+        'Похожих по звуку не найдено',
+        Icons.graphic_eq_rounded,
+        subtitle: 'Проверено ${report.checkedFiles} треков. '
+            'Это не гарантирует отсутствие каверов, ремиксов и live-версий.',
+      );
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.only(top: 6, bottom: 18),
+      itemCount: report.groups.length + 1,
+      itemBuilder: (context, index) {
+        if (index == 0) return _buildAcousticSummary(player, report);
+        return _buildAcousticCard(player, report.groups[index - 1]);
+      },
+    );
+  }
+
+  Widget _buildAcousticSummary(
+    PlayerProvider player,
+    AcousticScanReport report,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 12, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Проверено ${report.checkedFiles} · из кэша ${report.cacheHits}'
+              '${report.failedFiles > 0 ? ' · ошибок ${report.failedFiles}' : ''}\n'
+              'Порог совпадения: ${report.thresholdLabel} · '
+              '${report.maxSeconds} с на трек',
+              style: TextStyle(
+                color: AppTheme.textMuted,
+                fontSize: 11,
+                height: 1.4,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: _scanning ? null : () => _startAcousticScan(player),
+            child: const Text('Ещё раз'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAcousticCard(
+    PlayerProvider player,
+    AcousticDuplicateGroup group,
+  ) {
+    final confidence = (group.confidence * 100).round();
+    final color = confidence >= 90
+        ? AppTheme.accentCyan
+        : confidence >= 82
+            ? AppTheme.accentAmber
+            : AppTheme.accent;
+    final tracks = group.tracks;
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      color: AppTheme.surfaceLight,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: AppTheme.cardBorder),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 14),
+        childrenPadding: const EdgeInsets.only(bottom: 8),
+        leading: CircleAvatar(
+          backgroundColor: color.withValues(alpha: 0.14),
+          child: Icon(Icons.graphic_eq_rounded, color: color),
+        ),
+        title: Text(
+          group.representative.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: AppTheme.textPrimary,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        subtitle: Text(
+          '${group.representative.artist} · ${group.fileCount} файла\n'
+          'Совпадение по звуку, а не по тегам',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: AppTheme.textSecondary),
+        ),
+        trailing: _Badge(text: '$confidence%', color: color),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Отпечатки совпали. Это не 100% копия: биты файлов могут '
+                    'различаться. Решение принимает пользователь; автоматических '
+                    'удалений нет.',
+                    style: TextStyle(
+                      color: AppTheme.textMuted,
+                      fontSize: 11,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _busy || group.members.length < 2
+                      ? null
+                      : () => _selectAllExceptFirst(group.tracks),
+                  child: const Text('Выбрать копии'),
+                ),
+              ],
+            ),
+          ),
+          for (var index = 0; index < group.members.length; index++)
+            _AcousticTrackRow(
+              track: group.members[index].track,
+              similarity: group.members[index].similarity,
+              recommended: index == 0,
+              selected: _selectedIds.contains(group.members[index].track.id),
+              disabled: _busy,
+              onSelected: (selected) => _toggleTrack(
+                group.tracks,
+                group.members[index].track,
+                selected,
+              ),
+              onPlay: () => player.playFromPlaylist(tracks, index),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildGroups(DuplicateReport report) {
     final exact = report.exactGroups;
     final review = report.reviewGroups;
@@ -449,9 +1033,8 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   }
 
   Widget _buildExactCard(ExactDuplicateGroup group) {
-    final selectedCount = group.tracks
-        .where((track) => _selectedIds.contains(track.id))
-        .length;
+    final selectedCount =
+        group.tracks.where((track) => _selectedIds.contains(track.id)).length;
     return Card(
       margin: const EdgeInsets.fromLTRB(12, 6, 12, 2),
       color: AppTheme.surfaceLight,
@@ -613,12 +1196,13 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     );
   }
 
-  Widget _buildSelectionBar(PlayerProvider player, DuplicateReport report) {
+  Widget _buildSelectionBar(PlayerProvider player) {
     final selected = player.allTracks
         .where((track) => _selectedIds.contains(track.id))
         .toList(growable: false);
     if (selected.isEmpty) return const SizedBox.shrink();
-    final bytes = selected.fold<int>(0, (sum, track) => sum + (track.size ?? 0));
+    final bytes =
+        selected.fold<int>(0, (sum, track) => sum + (track.size ?? 0));
     return SafeArea(
       top: false,
       child: Container(
@@ -640,7 +1224,8 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
             ),
             IconButton.filledTonal(
               tooltip: 'Переместить в карантин',
-              onPressed: _busy ? null : () => _moveToQuarantine(player, selected),
+              onPressed:
+                  _busy ? null : () => _moveToQuarantine(player, selected),
               icon: _moving
                   ? const SizedBox.square(
                       dimension: 16,
@@ -694,11 +1279,15 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
 
   bool _selectionKeepsOnePerGroup(List<AudioTrack> selected) {
     final report = _report;
-    if (report == null) return true;
     final selectedIds = selected.map((track) => track.id).toSet();
     final groups = <List<AudioTrack>>[
-      for (final group in report.exactGroups) group.tracks,
-      for (final group in report.reviewGroups) group.tracks,
+      if (report != null) ...<List<AudioTrack>>[
+        for (final group in report.exactGroups) group.tracks,
+        for (final group in report.reviewGroups) group.tracks,
+      ],
+      for (final group
+          in _acousticReport?.groups ?? const <AcousticDuplicateGroup>[])
+        group.tracks,
     ];
     for (final group in groups) {
       final groupIds = group.map((track) => track.id).toSet();
@@ -709,16 +1298,19 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
 
   bool _wouldRemoveAllInAnyGroup(int trackId) {
     final report = _report;
-    if (report == null) return false;
     final groups = <List<AudioTrack>>[
-      for (final group in report.exactGroups) group.tracks,
-      for (final group in report.reviewGroups) group.tracks,
+      if (report != null) ...<List<AudioTrack>>[
+        for (final group in report.exactGroups) group.tracks,
+        for (final group in report.reviewGroups) group.tracks,
+      ],
+      for (final group
+          in _acousticReport?.groups ?? const <AcousticDuplicateGroup>[])
+        group.tracks,
     ];
     for (final group in groups) {
       if (!group.any((track) => track.id == trackId)) continue;
-      final selected = group
-          .where((track) => _selectedIds.contains(track.id))
-          .length;
+      final selected =
+          group.where((track) => _selectedIds.contains(track.id)).length;
       if (selected >= group.length - 1) return true;
     }
     return false;
@@ -726,8 +1318,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
 
   void _selectAllExceptFirst(List<AudioTrack> group) {
     if (group.length < 2) return;
-    final allSelected =
-        group.every((track) => _selectedIds.contains(track.id));
+    final allSelected = group.every((track) => _selectedIds.contains(track.id));
     setState(() {
       if (allSelected) {
         _selectedIds.removeAll(group.map((track) => track.id));
@@ -757,6 +1348,9 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
           _report = null;
           _reportEpoch = null;
           _scheduledEpoch = null;
+          _acousticReport = null;
+          _acousticEpoch = null;
+          _acousticProgress = null;
         });
         unawaited(_startScan(player.dataEpoch));
       }
@@ -788,15 +1382,28 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       return;
     }
     final reviewSelected = _mode == _DuplicateMode.review;
+    final acousticSelected = _mode == _DuplicateMode.acoustic;
+    final warning = acousticSelected
+        ? '\n\nВыбраны файлы из «Похоже по звуку»: они могут быть разными '
+            'записями с похожим звучанием, а не копиями.'
+        : reviewSelected
+            ? '\n\nСодержимое выбранных файлов отличается от остальных — это '
+                'не точные копии.'
+            : '';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text(reviewSelected ? 'Удалить без проверки?' : 'Удалить копии?'),
+        title: Text(
+          acousticSelected
+              ? 'Удалить похожие по звуку?'
+              : reviewSelected
+                  ? 'Удалить без проверки?'
+                  : 'Удалить копии?',
+        ),
         content: Text(
           'Выбрано ${selected.length} файлов. Android покажет системный '
           'запрос на удаление. В каждой группе останется хотя бы один файл.'
-          '${reviewSelected ? '\n\nСодержимое выбранных файлов отличается от '
-              'остальных — это не точные копии.' : ''}',
+          '$warning',
         ),
         actions: [
           TextButton(
@@ -825,6 +1432,9 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
         _report = null;
         _reportEpoch = null;
         _scheduledEpoch = null;
+        _acousticReport = null;
+        _acousticEpoch = null;
+        _acousticProgress = null;
       });
       showNeonSnack(
         context,
@@ -894,6 +1504,14 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     }
 
     final reviewSelected = _mode == _DuplicateMode.review;
+    final acousticSelected = _mode == _DuplicateMode.acoustic;
+    final warning = acousticSelected
+        ? '\n\nВыбраны файлы из «Похоже по звуку»: они могут быть разными '
+            'записями, а не копиями. Проверьте их перед удалением оригинала.'
+        : reviewSelected
+            ? '\n\nВыбраны файлы из «Требуют проверки»: их содержимое не '
+                'совпадает побайтово.'
+            : '';
     final bytes = selected.fold<int>(
       0,
       (sum, track) => sum + (track.size ?? 0),
@@ -909,8 +1527,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
           'Android попросит подтвердить удаление оригиналов. Если отменить '
           'подтверждение, оригиналы останутся в библиотеке, а копии — в '
           'карантине.'
-          '${reviewSelected ? '\n\nВыбраны файлы из «Требуют проверки»: их '
-              'содержимое не совпадает побайтово.' : ''}',
+          '$warning',
         ),
         actions: [
           TextButton(
@@ -963,6 +1580,9 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
         _report = null;
         _reportEpoch = null;
         _scheduledEpoch = null;
+        _acousticReport = null;
+        _acousticEpoch = null;
+        _acousticProgress = null;
       });
       await _showQuarantineReport(summary);
       if (!mounted) return;
@@ -1092,7 +1712,8 @@ class _CategoryCard extends StatelessWidget {
           color: selected ? accent.withValues(alpha: 0.12) : AppTheme.card,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: selected ? accent.withValues(alpha: 0.7) : AppTheme.cardBorder,
+            color:
+                selected ? accent.withValues(alpha: 0.7) : AppTheme.cardBorder,
             width: selected ? 1.4 : 1,
           ),
         ),
@@ -1234,7 +1855,82 @@ class _DuplicateTrackRow extends StatelessWidget {
   }
 }
 
+class _AcousticTrackRow extends StatelessWidget {
+  const _AcousticTrackRow({
+    required this.track,
+    required this.similarity,
+    required this.recommended,
+    required this.selected,
+    required this.disabled,
+    required this.onSelected,
+    required this.onPlay,
+  });
+
+  final AudioTrack track;
+  final double similarity;
+  final bool recommended;
+  final bool selected;
+  final bool disabled;
+  final ValueChanged<bool> onSelected;
+  final VoidCallback onPlay;
+
+  @override
+  Widget build(BuildContext context) {
+    final path = track.data?.trim();
+    final percent = (similarity * 100).round();
+    final details = <String>[
+      if (recommended) 'образец',
+      track.formattedDuration,
+      if (track.formattedSize.isNotEmpty) track.formattedSize,
+    ].join(' · ');
+    return CheckboxListTile(
+      value: selected,
+      onChanged: disabled ? null : (value) => onSelected(value ?? false),
+      activeColor: AppTheme.accent,
+      controlAffinity: ListTileControlAffinity.leading,
+      title: Row(
+        children: [
+          Expanded(
+            child: Text(
+              path != null && path.isNotEmpty ? _fileName(path) : track.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+            ),
+          ),
+          if (recommended) ...[
+            const SizedBox(width: 6),
+            _Badge(text: 'образец', color: AppTheme.accentGreen),
+          ],
+        ],
+      ),
+      subtitle: Text(
+        [details, if (path != null && path.isNotEmpty) path].join('\n'),
+        maxLines: 3,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+      ),
+      secondary: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: 'Играть',
+            onPressed: onPlay,
+            icon: Icon(Icons.play_arrow_rounded, color: AppTheme.accent),
+          ),
+          _Badge(
+            text: '$percent%',
+            color: percent >= 90 ? AppTheme.accentCyan : AppTheme.accent,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 String _fileName(String path) {
   final index = path.lastIndexOf('/');
-  return index >= 0 && index + 1 < path.length ? path.substring(index + 1) : path;
+  return index >= 0 && index + 1 < path.length
+      ? path.substring(index + 1)
+      : path;
 }

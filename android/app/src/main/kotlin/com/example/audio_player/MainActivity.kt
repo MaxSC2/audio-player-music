@@ -169,6 +169,10 @@ class MainActivity : AudioServiceActivity() {
                 else -> result.notImplemented()
             }
         }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            AcousticFingerprintBridge.CHANNEL,
+        ).setMethodCallHandler(AcousticFingerprintBridge(applicationContext))
         val widgetChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WIDGET_CHANNEL)
         WidgetBridge.channel = widgetChannel
         widgetChannel.setMethodCallHandler { call, result ->

@@ -13,6 +13,10 @@ mainactivity_backup/
 # Local CI scratch
 *.log
 
+# Rust build artifacts and Android native libraries (built by CI/local script)
+rust/target/
+android/app/src/main/jniLibs/
+
 # Локально сгенерированная Android/Gradle-обвязка (CI создаёт её сам)
 android/settings.gradle.kts
 android/build.gradle.kts

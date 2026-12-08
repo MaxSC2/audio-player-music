@@ -1,0 +1,147 @@
+import 'package:flutter/services.dart';
+
+import '../models/audio_track.dart';
+
+class AcousticFingerprintResult {
+  const AcousticFingerprintResult({
+    required this.fingerprint,
+    required this.durationMs,
+    required this.decodedMs,
+    required this.sampleRate,
+  });
+
+  final String fingerprint;
+  final int durationMs;
+  final int decodedMs;
+  final int sampleRate;
+}
+
+class AcousticFingerprintException implements Exception {
+  const AcousticFingerprintException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class AcousticCancelledException implements Exception {
+  const AcousticCancelledException();
+}
+
+/// Мост к Kotlin-декодеру и Rust-движку отпечатков.
+///
+/// На не-Android платформах канал отсутствует: [isAvailable] вернёт false,
+/// а сканирование просто не запустится.
+class AcousticFingerprintService {
+  const AcousticFingerprintService();
+
+  static const MethodChannel _channel = MethodChannel('neonwave/acoustic');
+
+  static const int defaultMaxSeconds = 90;
+  static const double defaultThreshold = 0.78;
+  static const int defaultMaxShift = 16;
+
+  Future<bool> isAvailable() async {
+    try {
+      return await _channel.invokeMethod<bool>('isAvailable') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<String?> version() async {
+    try {
+      return await _channel.invokeMethod<String>('version');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<AcousticFingerprintResult> fingerprint(
+    AudioTrack track, {
+    int maxSeconds = defaultMaxSeconds,
+  }) async {
+    final data = track.data?.trim();
+    final source = data != null && data.isNotEmpty ? data : track.uri.trim();
+    if (source.isEmpty) {
+      throw const AcousticFingerprintException('У трека нет пути к файлу');
+    }
+
+    try {
+      final response = await _channel.invokeMapMethod<String, dynamic>(
+        'fingerprint',
+        <String, Object>{
+          'path': source,
+          'uri': track.uri.trim(),
+          'maxSeconds': maxSeconds,
+        },
+      );
+      final fingerprint = response?['fingerprint']?.toString().trim() ?? '';
+      if (fingerprint.isEmpty) {
+        throw const AcousticFingerprintException('Пустой отпечаток');
+      }
+      return AcousticFingerprintResult(
+        fingerprint: fingerprint,
+        durationMs: (response?['durationMs'] as num?)?.toInt() ?? 0,
+        decodedMs: (response?['decodedMs'] as num?)?.toInt() ?? 0,
+        sampleRate: (response?['sampleRate'] as num?)?.toInt() ?? 0,
+      );
+    } on PlatformException catch (error) {
+      if (error.code == 'cancelled') {
+        throw const AcousticCancelledException();
+      }
+      throw AcousticFingerprintException(
+        error.message ?? 'Не удалось прочитать аудио',
+      );
+    }
+  }
+
+  Future<List<int>> group({
+    required List<String> fingerprints,
+    required List<int> durationsMs,
+    double threshold = defaultThreshold,
+    int maxShift = defaultMaxShift,
+  }) async {
+    if (fingerprints.isEmpty) return const <int>[];
+    try {
+      final labels = await _channel.invokeListMethod<int>(
+        'group',
+        <String, Object>{
+          'fingerprints': fingerprints.join('\n'),
+          'durations': durationsMs.join(','),
+          'threshold': threshold,
+          'maxShift': maxShift,
+        },
+      );
+      return labels ?? const <int>[];
+    } on PlatformException catch (error) {
+      throw AcousticFingerprintException(
+        error.message ?? 'Не удалось сравнить отпечатки',
+      );
+    }
+  }
+
+  Future<double> similarity(String left, String right) async {
+    if (left.isEmpty || right.isEmpty) return 0;
+    try {
+      final score = await _channel.invokeMethod<double>(
+        'similarity',
+        <String, Object>{'left': left, 'right': right},
+      );
+      return (score ?? 0).clamp(0.0, 1.0);
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  Future<void> cancel() async {
+    try {
+      await _channel.invokeMethod<void>('cancel');
+    } catch (_) {
+      // Отмена — не критичная операция: скан всё равно завершится сам.
+    }
+  }
+}
