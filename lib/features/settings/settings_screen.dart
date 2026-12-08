@@ -7,12 +7,18 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import '../../providers/player_provider.dart';
+import '../../models/auto_organizer.dart';
 import '../../state/palette_controller.dart';
 import '../../ui/theme.dart';
 import '../../widgets/color_picker_dialog.dart';
 import '../../widgets/equalizer_dialog.dart';
+import '../../widgets/neon_snack.dart';
 import '../../core/debug_log.dart';
 import '../../core/ui_style.dart';
+import '../library/ignore_rules_screen.dart';
+import '../library/media_organizer_screen.dart';
+import '../library/auto_organizer_screen.dart';
+import '../library/quarantine_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -449,6 +455,113 @@ class SettingsScreen extends StatelessWidget {
 
           const _SectionHeader('Библиотека'),
 
+          _SettingsCard(
+            child: ListTile(
+              leading: const _TileIcon(Icons.visibility_off_rounded),
+              title: Text(
+                'Игнор-лист',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                ),
+              ),
+              subtitle: Text(
+                player.ignoreRules.isEmpty
+                    ? 'Скрывать папки и файлы из библиотеки'
+                    : 'Правил: ${player.ignoreRules.length} · '
+                        'скрыто треков: ${player.ignoredTrackCount}',
+                style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+              ),
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: AppTheme.textMuted,
+              ),
+              onTap: () => IgnoreRulesScreen.open(context),
+            ),
+          ),
+
+          _SettingsCard(
+            child: ListTile(
+              leading: const _TileIcon(Icons.inventory_2_outlined),
+              title: Text(
+                'Карантин дублей',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                ),
+              ),
+              subtitle: Text(
+                player.quarantineEntryCount == 0
+                    ? 'Вернуть перемещённые дубли'
+                    : 'Записей: ${player.quarantineEntryCount} · файлы '
+                        'остаются в папке карантина',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+              ),
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: AppTheme.textMuted,
+              ),
+              onTap: () => QuarantineScreen.open(context),
+            ),
+          ),
+
+          _SettingsCard(
+            child: ListTile(
+              leading: const _TileIcon(Icons.drive_file_move_rounded),
+              title: Text(
+                'Собрать в одну папку',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                ),
+              ),
+              subtitle: Text(
+                'Копировать или перенести всю медиатеку',
+                style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+              ),
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: AppTheme.textMuted,
+              ),
+              onTap: () => MediaOrganizerScreen.open(context),
+            ),
+          ),
+
+          _SettingsCard(
+            child: ListTile(
+              leading: const _TileIcon(Icons.autorenew_rounded),
+              title: Text(
+                'Авто-организация',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                ),
+              ),
+              subtitle: Text(
+                switch (player.autoOrganizerSettings.mode) {
+                  AutoOrganizerMode.off =>
+                    'Выключена · новые файлы не копируются',
+                  AutoOrganizerMode.copy =>
+                    'Копирование · ${player.organizerDestinationName ?? 'папка не выбрана'}',
+                  AutoOrganizerMode.move =>
+                    'Перенос · ${player.organizerDestinationName ?? 'папка не выбрана'}',
+                },
+                style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+              ),
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: AppTheme.textMuted,
+              ),
+              onTap: () => AutoOrganizerScreen.open(context),
+            ),
+          ),
+
           // Default sort order
           _SettingsCard(
             child: ListTile(
@@ -535,6 +648,29 @@ class SettingsScreen extends StatelessWidget {
               value: player.hideUnknownArtist,
               activeTrackColor: AppTheme.accent,
               onChanged: player.setHideUnknownArtist,
+            ),
+          ),
+
+          _SettingsCard(
+            child: ListTile(
+              leading: const _TileIcon(Icons.restart_alt_rounded),
+              title: Text(
+                'Сбросить настройки медиатеки',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                ),
+              ),
+              subtitle: Text(
+                'Игнор-лист, папки, авто-организация и журналы',
+                style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+              ),
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: AppTheme.textMuted,
+              ),
+              onTap: () => _confirmMediaReset(context, player),
             ),
           ),
 
@@ -1661,6 +1797,53 @@ class SettingsScreen extends StatelessWidget {
       case SortOrder.duration:
         return 'По длительности';
     }
+  }
+
+  Future<void> _confirmMediaReset(
+    BuildContext context,
+    PlayerProvider player,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: AppTheme.cardBorder),
+        ),
+        title: Text(
+          'Сбросить настройки медиатеки?',
+          style: TextStyle(color: AppTheme.textPrimary),
+        ),
+        content: Text(
+          'Будут очищены игнор-лист, папки назначения и карантина, '
+          'авто-организация, журнал идемпотентности и отложенные переносы. '
+          'Музыка, плейлисты, файлы на диске и журнал карантина не изменятся.',
+          style: TextStyle(color: AppTheme.textMuted, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Сбросить'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final ok = await player.resetMediaLibrarySettings();
+    if (!context.mounted) return;
+    showNeonSnack(
+      context,
+      ok
+          ? 'Настройки медиатеки сброшены. Файлы не тронуты.'
+          : 'Дождитесь завершения операции и повторите.',
+      icon: ok ? Icons.restart_alt_rounded : Icons.hourglass_top_rounded,
+      accent: ok ? AppTheme.accentLight : AppTheme.accentAmber,
+    );
   }
 }
 

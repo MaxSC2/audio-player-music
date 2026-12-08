@@ -170,6 +170,50 @@ void main() {
     expect(renamed.trackIds, [1]);
   });
 
+  test('ignoring the current track can let it finish first', () async {
+    await provider.playFromPlaylist([_track(1), _track(2)], 0);
+    await provider.addIgnoreRuleForTrack(
+      provider.playlist.first,
+      keepCurrentPlaying: true,
+    );
+
+    expect(provider.playlist.map((t) => t.id), [1, 2]);
+    expect(provider.currentTrack?.id, 1);
+
+    // Автопереход на следующий трек: скрытый текущий убирается из очереди.
+    backend.index = 1;
+    backend.emit();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(provider.playlist.map((t) => t.id), [2]);
+    expect(provider.currentTrack?.id, 2);
+  });
+
+  test('disabling the rule keeps the finishing track in the queue', () async {
+    await provider.playFromPlaylist([_track(1), _track(2)], 0);
+    await provider.addIgnoreRuleForTrack(
+      provider.playlist.first,
+      keepCurrentPlaying: true,
+    );
+    await provider.setIgnoreRuleEnabled(provider.ignoreRules.single.id, false);
+
+    backend.index = 1;
+    backend.emit();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(provider.playlist.map((t) => t.id), [1, 2]);
+    expect(provider.currentTrack?.id, 2);
+  });
+
+  test('ignoring the current track stops it when asked', () async {
+    await provider.playFromPlaylist([_track(1), _track(2)], 0);
+    await provider.addIgnoreRuleForTrack(provider.playlist.first);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(provider.playlist.map((t) => t.id), [2]);
+    expect(provider.currentTrack?.id, 2);
+  });
+
   test('Repeat A-B clears when switching to a different track', () async {
     await provider.playFromPlaylist([_track(1), _track(2)], 0);
     provider.tapRepeatAB();

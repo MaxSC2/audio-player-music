@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'package:audio_session/audio_session.dart';
@@ -13,12 +14,17 @@ import '../core/debug_log.dart';
 import '../core/prefs_store.dart';
 import '../core/rescue_store.dart';
 import '../models/audio_track.dart';
+import '../models/auto_organizer.dart';
 import '../models/favorite_identity.dart';
 import '../models/custom_playlist.dart';
 import '../models/genre_taxonomy.dart';
+import '../models/ignore_rule.dart';
+import '../models/quarantine_entry.dart';
 import '../models/queue_snapshot.dart';
 import '../models/recommendation_types.dart';
 import '../services/audio_handler.dart';
+import '../services/media_organizer_service.dart';
+import '../services/organizer_ledger.dart';
 import '../services/recommendation_engine.dart';
 import '../services/m3u_matcher.dart';
 import '../services/widget_service.dart';
@@ -132,6 +138,16 @@ class PlayerProvider extends ChangeNotifier {
 
   List<AudioTrack> _allTracks = [];
 
+  /// Последний скан MediaStore без учёта игнор-листа. Нужен, чтобы правила
+  /// можно было включать/выключать без повторного запроса к платформе.
+  List<AudioTrack> _libraryRawTracks = const <AudioTrack>[];
+
+  /// Треки, скрытые активными правилами (только для предпросмотра/настроек).
+  List<AudioTrack> _ignoredTracks = const <AudioTrack>[];
+
+  List<IgnoreRule> _ignoreRules = const <IgnoreRule>[];
+  bool _ignoreRulesTouched = false;
+
   /// Set, а не List: isFavorite() вызывается для каждого трека в каждом
   /// списке (_refreshTrackFavoriteFlags/visibleTracks), линейный поиск давал
   /// O(треки × избранное) на каждый тап «сердечка».
@@ -179,8 +195,29 @@ class PlayerProvider extends ChangeNotifier {
 
   double _defaultSpeed = 1.0;
   bool _hideUnknownArtist = false;
+  String? _organizerDestinationUri;
+  String? _organizerDestinationName;
+  bool _organizerMoveMode = false;
+  String? _quarantineDestinationUri;
+  String? _quarantineDestinationName;
+  AutoOrganizerSettings _autoOrganizer = const AutoOrganizerSettings();
+  OrganizerLedger _organizerLedger = OrganizerLedger();
+  List<PendingMoveEntry> _pendingMoves = <PendingMoveEntry>[];
+  List<QuarantineEntry> _quarantineEntries = <QuarantineEntry>[];
+  int _duplicateToleranceMs = 2000;
+  String? _autoOrganizerNotice;
+  int _autoOrganizerNoticeId = 0;
+  bool _autoOrganizerRunning = false;
+  bool _manualOrganizerRunning = false;
+  bool _autoMovePaused = false;
+  int? _androidApiLevel;
+  Timer? _autoOrganizerTimer;
 
   List<AudioTrack> _playlist = [];
+
+  /// Трек, который пользователь попросил доиграть после добавления в
+  /// игнор-лист. Его убираем из очереди только после завершения.
+  int? _finishIgnoredTrackId;
   int _currentIndex = -1;
   int _lastEventIndex = -2;
   int _lastHistoryTrackId = -1;
@@ -457,6 +494,332 @@ class PlayerProvider extends ChangeNotifier {
   List<AudioTrack> get allTracks => _allTracks;
   List<AudioTrack> get playlist => _playlist;
 
+  /// Правила игнор-листа в стабильном порядке.
+  List<IgnoreRule> get ignoreRules => List<IgnoreRule>.unmodifiable(_ignoreRules);
+
+  /// Треки, скрытые игнор-листом. В обычных списках и очередях они не видны;
+  /// список нужен только экрану управления правилами и предпросмотру.
+  List<AudioTrack> get ignoredTracks =>
+      List<AudioTrack>.unmodifiable(_ignoredTracks);
+
+  int get ignoredTrackCount => _ignoredTracks.length;
+
+  bool isTrackIgnored(AudioTrack track) =>
+      _ignoreRules.any((rule) => rule.matches(track));
+
+  /// Сбрасывает настройки медиатеки, не трогая файлы, музыку и журнал
+  /// карантина. Возвращает false, если идёт операция организации.
+  Future<bool> resetMediaLibrarySettings() async {
+    if (_autoOrganizerRunning || _manualOrganizerRunning) return false;
+    _autoOrganizerTimer?.cancel();
+    _autoMovePaused = false;
+
+    _ignoreRulesTouched = true;
+    _ignoreRules = const <IgnoreRule>[];
+    _applyIgnoreFilters();
+    await _saveIgnoreRules();
+
+    _organizerDestinationUri = null;
+    _organizerDestinationName = null;
+    _organizerMoveMode = false;
+    _quarantineDestinationUri = null;
+    _quarantineDestinationName = null;
+    _duplicateToleranceMs = 2000;
+    _autoOrganizer = const AutoOrganizerSettings();
+    _pendingMoves = <PendingMoveEntry>[];
+    _organizerLedger = OrganizerLedger();
+
+    await _savePendingMoves();
+    await _organizerLedger.persist(_prefsStore);
+    await Future.wait(<Future<bool>>[
+      _prefsStore.remove('organizer_destination_uri'),
+      _prefsStore.remove('organizer_destination_name'),
+      _prefsStore.remove('organizer_move_mode'),
+      _prefsStore.remove('quarantine_destination_uri'),
+      _prefsStore.remove('quarantine_destination_name'),
+      _prefsStore.remove('auto_organizer_v1'),
+      _prefsStore.remove('duplicate_scan_tolerance_ms'),
+    ]);
+    _notify('mediaLibraryReset');
+    return true;
+  }
+
+  /// Сколько треков скроет правило до его добавления.
+  int countTracksMatchingRule({
+    required String path,
+    required IgnoreRuleType type,
+  }) {
+    final normalized = IgnoreRule.normalizePath(path);
+    if (normalized.isEmpty) return 0;
+    final probe = IgnoreRule(
+      id: IgnoreRule.makeId(type, normalized),
+      type: type,
+      path: normalized,
+      label: '',
+    );
+    final source = _libraryRawTracks.isNotEmpty
+        ? _libraryRawTracks
+        : <AudioTrack>[..._allTracks, ..._ignoredTracks];
+    return source.where(probe.matches).length;
+  }
+
+  Future<IgnoreRule?> addIgnoreRule({
+    required String path,
+    required IgnoreRuleType type,
+    String? label,
+    String? note,
+    String? fallbackKey,
+    bool keepCurrentPlaying = false,
+  }) async {
+    final normalized = IgnoreRule.normalizePath(path);
+    if (normalized.isEmpty) return null;
+    final id = IgnoreRule.makeId(type, normalized);
+    for (final rule in _ignoreRules) {
+      if (rule.id != id) continue;
+      if (!rule.enabled) {
+        await setIgnoreRuleEnabled(
+          id,
+          true,
+          keepCurrentPlaying: keepCurrentPlaying,
+        );
+      }
+      return rule;
+    }
+
+    final rule = IgnoreRule(
+      id: id,
+      type: type,
+      path: normalized,
+      label: (label?.trim().isNotEmpty ?? false)
+          ? label!.trim()
+          : _ignoreBasename(normalized),
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+      note: note,
+      fallbackKey: fallbackKey,
+    );
+    _ignoreRulesTouched = true;
+    _ignoreRules = List<IgnoreRule>.unmodifiable(
+      <IgnoreRule>[..._ignoreRules, rule],
+    );
+    _applyIgnoreFilters();
+    await _saveIgnoreRules();
+    await _dropIgnoredFromQueue(keepCurrent: keepCurrentPlaying);
+    return rule;
+  }
+
+  Future<IgnoreRule?> addIgnoreRuleForTrack(
+    AudioTrack track, {
+    bool keepCurrentPlaying = false,
+  }) {
+    final rawPath = track.data?.trim();
+    final path = rawPath != null && rawPath.isNotEmpty ? rawPath : track.uri;
+    return addIgnoreRule(
+      path: path,
+      type: IgnoreRuleType.file,
+      label: track.title,
+      note: track.artist,
+      fallbackKey: IgnoreRule.fallbackKeyForTrack(track),
+      keepCurrentPlaying: keepCurrentPlaying,
+    );
+  }
+
+  Future<void> setIgnoreRuleEnabled(
+    String id,
+    bool enabled, {
+    bool keepCurrentPlaying = false,
+  }) async {
+    var changed = false;
+    _ignoreRules = List<IgnoreRule>.unmodifiable(
+      _ignoreRules.map((rule) {
+        if (rule.id != id || rule.enabled == enabled) return rule;
+        changed = true;
+        return IgnoreRule(
+          id: rule.id,
+          type: rule.type,
+          path: rule.path,
+          label: rule.label,
+          enabled: enabled,
+          createdAt: rule.createdAt,
+          note: rule.note,
+          fallbackKey: rule.fallbackKey,
+        );
+      }),
+    );
+    if (!changed) return;
+    _ignoreRulesTouched = true;
+    _applyIgnoreFilters();
+    await _saveIgnoreRules();
+    if (enabled) {
+      await _dropIgnoredFromQueue(keepCurrent: keepCurrentPlaying);
+    }
+  }
+
+  Future<void> removeIgnoreRule(String id) async {
+    final next = _ignoreRules.where((rule) => rule.id != id).toList();
+    if (next.length == _ignoreRules.length) return;
+    _ignoreRulesTouched = true;
+    _ignoreRules = List<IgnoreRule>.unmodifiable(next);
+    _applyIgnoreFilters();
+    await _saveIgnoreRules();
+  }
+
+  Future<void> _saveIgnoreRules() async {
+    final encoded = jsonEncode(
+      _ignoreRules.map((rule) => rule.toJson()).toList(growable: false),
+    );
+    try {
+      await _prefsStore.setString('ignore_rules_v1', encoded);
+    } catch (e, st) {
+      DebugLog.log('ignore rules: запись prefs не удалась', e, st);
+    }
+    _rescue?.set('ignore_rules', encoded);
+  }
+
+  /// Пересобирает видимую библиотеку из последнего сырого скана.
+  void _applyIgnoreFilters({bool notify = true}) {
+    final source = _libraryRawTracks;
+    if (source.isEmpty) {
+      _ignoredTracks = const <AudioTrack>[];
+      if (notify) _notify('ignoreRules');
+      return;
+    }
+    final active = _ignoreRules.where((rule) => rule.enabled).toList();
+    if (active.isEmpty) {
+      _ignoredTracks = const <AudioTrack>[];
+      _allTracks = sortTracks(source, _sortOrder);
+    } else {
+      final visible = <AudioTrack>[];
+      final ignored = <AudioTrack>[];
+      for (final track in source) {
+        if (active.any((rule) => rule.matches(track))) {
+          ignored.add(track);
+        } else {
+          visible.add(track);
+        }
+      }
+      _ignoredTracks = ignored;
+      _allTracks = sortTracks(visible, _sortOrder);
+    }
+    if (notify) {
+      _dataEpoch++; // игнор меняет состав библиотеки и вкладки дублей
+      _invalidateFolderCache();
+      _invalidateCategoryCache();
+      _invalidateDerivedCaches();
+      _notifyMediaBrowseChanged();
+      _notify('ignoreRules');
+    }
+  }
+
+  /// Убирает скрытые треки из текущей и будущей очереди.
+  ///
+  /// [keepCurrent] оставляет играющий трек в очереди до конца, чтобы правило
+  /// не обрывало музыку на середине. Остальные скрытые треки убираются сразу,
+  /// а текущий — после автоперехода или завершения.
+  Future<void> _dropIgnoredFromQueue({bool keepCurrent = false}) async {
+    if (_playlist.isEmpty) return;
+    final active = _ignoreRules.where((rule) => rule.enabled).toList();
+    if (active.isEmpty) return;
+    final hidden = <int>{
+      for (final track in _playlist)
+        if (active.any((rule) => rule.matches(track))) track.id,
+    };
+    if (hidden.isEmpty) return;
+    final currentId = currentTrack?.id;
+    final currentHidden = currentId != null && hidden.contains(currentId);
+    final filtered =
+        _playlist.where((track) => !hidden.contains(track.id)).toList();
+    if (filtered.length == _playlist.length) return;
+
+    // Если треку уже разрешили доиграть, новое правило не должно обрывать его
+    // без явного выбора пользователя.
+    final shouldKeepCurrent =
+        keepCurrent || (currentId != null && _finishIgnoredTrackId == currentId);
+    if (currentHidden && shouldKeepCurrent) {
+      final kept = <AudioTrack>[];
+      for (final track in _playlist) {
+        if (!hidden.contains(track.id) || track.id == currentId) {
+          kept.add(track);
+        }
+      }
+      final index = kept.indexWhere((track) => track.id == currentId);
+      if (index < 0) return;
+      _finishIgnoredTrackId = currentId;
+      if (kept.length == _playlist.length) return;
+      _playlist = kept;
+      _currentIndex = index;
+      await _rebuildPlaylist();
+      _notify('ignoreRulesQueue');
+      return;
+    }
+
+    _finishIgnoredTrackId = null;
+    if (currentHidden) {
+      await _audioPlayer.stop();
+      _isPlaying = false;
+      _position = Duration.zero;
+      _repeatA = null;
+      _repeatB = null;
+    }
+    _playlist = filtered;
+    if (filtered.isEmpty) {
+      _currentIndex = -1;
+      _duration = Duration.zero;
+    } else if (currentHidden) {
+      _currentIndex = 0;
+      _duration = Duration(milliseconds: filtered.first.duration);
+    } else {
+      final index = filtered.indexWhere((track) => track.id == currentId);
+      _currentIndex = index >= 0 ? index : 0;
+    }
+    await _rebuildPlaylist();
+    _notify('ignoreRulesQueue');
+  }
+
+  bool _trackStillIgnored(int id) {
+    for (final track in _playlist) {
+      if (track.id != id) continue;
+      return _ignoreRules.any((rule) => rule.enabled && rule.matches(track));
+    }
+    return false;
+  }
+
+  /// Убирает из очереди трек, которому дали доиграть после игнорирования.
+  /// Вызывается после автоперехода: текущим уже стал следующий трек.
+  Future<void> _removeFinishedIgnoredTrack() async {
+    final id = _finishIgnoredTrackId;
+    if (id == null || currentTrack?.id == id) return;
+    if (!_trackStillIgnored(id)) {
+      _finishIgnoredTrackId = null;
+      return;
+    }
+    _finishIgnoredTrackId = null;
+    final currentId = currentTrack?.id;
+    final next = _playlist
+        .where((track) => track.id != id)
+        .toList(growable: false);
+    if (next.length == _playlist.length) return;
+    final index = currentId == null
+        ? -1
+        : next.indexWhere((track) => track.id == currentId);
+    _playlist = next;
+    _currentIndex = index >= 0 ? index : (next.isEmpty ? -1 : 0);
+    if (_currentIndex >= 0 && _currentIndex < next.length) {
+      _duration = Duration(milliseconds: next[_currentIndex].duration);
+    } else {
+      _duration = Duration.zero;
+    }
+    if (_shuffleMode) _rebuildShuffleOrder();
+    await _rebuildPlaylist();
+    _notify('ignoreRulesQueue');
+  }
+
+  static String _ignoreBasename(String path) {
+    final index = path.lastIndexOf('/');
+    return index >= 0 && index + 1 < path.length
+        ? path.substring(index + 1)
+        : path;
+  }
+
   /// ФИКС (Critical): just_audio отдаёт индекс ВНУТРИ загруженного окна
   /// (treadmill, ±_windowRadius), а не в полном _playlist. Раньше offset
   /// применялся только в _handleIndexEvent, поэтому при очереди длиннее окна
@@ -507,6 +870,695 @@ class PlayerProvider extends ChangeNotifier {
   List<CustomPlaylist> get playlists => _playlists;
   double get defaultSpeed => _defaultSpeed;
   bool get hideUnknownArtist => _hideUnknownArtist;
+  String? get organizerDestinationUri => _organizerDestinationUri;
+  String? get organizerDestinationName => _organizerDestinationName;
+  bool get organizerMoveMode => _organizerMoveMode;
+  String? get quarantineDestinationUri => _quarantineDestinationUri;
+  String? get quarantineDestinationName => _quarantineDestinationName;
+  List<QuarantineEntry> get quarantineEntries =>
+      List<QuarantineEntry>.unmodifiable(_quarantineEntries);
+  int get quarantineEntryCount => _quarantineEntries.length;
+
+  /// Допуск длительности для «похожих» записей. 0 — только точное совпадение
+  /// длительности; 100% дубликаты от него не зависят.
+  int get duplicateToleranceMs => _duplicateToleranceMs;
+
+  Future<void> setDuplicateToleranceMs(int value) async {
+    final next = value.clamp(0, 10000).toInt();
+    if (next == _duplicateToleranceMs) return;
+    _duplicateToleranceMs = next;
+    await _prefsStore.setInt('duplicate_scan_tolerance_ms', next);
+    _notify('duplicateTolerance');
+  }
+
+  Future<void> addQuarantineEntries(
+    Iterable<QuarantineEntry> entries,
+  ) async {
+    final byId = <String, QuarantineEntry>{
+      for (final entry in _quarantineEntries) entry.id: entry,
+    };
+    var changed = false;
+    for (final entry in entries) {
+      byId[entry.id] = entry;
+      changed = true;
+    }
+    if (!changed) return;
+    final merged = byId.values.toList(growable: false)
+      ..sort((a, b) => b.movedAt.compareTo(a.movedAt));
+    _quarantineEntries = merged
+        .take(QuarantineEntry.maxEntries)
+        .toList(growable: false);
+    await _saveQuarantineEntries();
+    _notify('quarantineManifest');
+  }
+
+  Future<void> removeQuarantineEntries(Iterable<String> ids) async {
+    final remove = ids.toSet();
+    if (remove.isEmpty) return;
+    final next = _quarantineEntries
+        .where((entry) => !remove.contains(entry.id))
+        .toList(growable: false);
+    if (next.length == _quarantineEntries.length) return;
+    _quarantineEntries = next;
+    await _saveQuarantineEntries();
+    _notify('quarantineManifest');
+  }
+
+  Future<void> clearQuarantineManifest() async {
+    if (_quarantineEntries.isEmpty) return;
+    _quarantineEntries = <QuarantineEntry>[];
+    await _saveQuarantineEntries();
+    _notify('quarantineManifest');
+  }
+
+  Future<void> _saveQuarantineEntries() {
+    return _prefsStore.setString(
+      QuarantineEntry.storageKey,
+      jsonEncode(
+        _quarantineEntries
+            .map((entry) => entry.toJson())
+            .toList(growable: false),
+      ),
+    );
+  }
+
+  Future<void> setQuarantineDestination(String uri, String name) async {
+    _quarantineDestinationUri = uri;
+    _quarantineDestinationName = name;
+    await _prefsStore.setString('quarantine_destination_uri', uri);
+    await _prefsStore.setString('quarantine_destination_name', name);
+    _notify('quarantineDestination');
+  }
+
+  Future<void> clearQuarantineDestination() async {
+    _quarantineDestinationUri = null;
+    _quarantineDestinationName = null;
+    await _prefsStore.remove('quarantine_destination_uri');
+    await _prefsStore.remove('quarantine_destination_name');
+    _notify('quarantineDestination');
+  }
+
+  /// Перемещает выбранные файлы в карантинную SAF-папку.
+  ///
+  /// Сначала создаёт и проверяет копии (размер + SHA-256), затем одним
+  /// системным подтверждением удаляет источники. Если подтверждение
+  /// отменено, копии остаются в карантине, а оригиналы — на месте.
+  Future<AutoOrganizerRun?> moveToQuarantine(
+    Iterable<AudioTrack> tracks,
+  ) async {
+    if (!systemDeleteConfirmationSupported) {
+      return const AutoOrganizerRun(requested: 0, error: 'unsupported');
+    }
+    if (_autoOrganizerRunning || _manualOrganizerRunning) {
+      return const AutoOrganizerRun(requested: 0, error: 'busy');
+    }
+    final destination = _quarantineDestinationUri;
+    if (destination == null || destination.isEmpty) {
+      return const AutoOrganizerRun(requested: 0, error: 'folder');
+    }
+    final list = <int, AudioTrack>{
+      for (final track in tracks) track.id: track,
+    }.values.toList(growable: false);
+    if (list.isEmpty) {
+      return const AutoOrganizerRun(requested: 0);
+    }
+    _manualOrganizerRunning = true;
+    _autoOrganizerTimer?.cancel();
+    try {
+      final report = await MediaOrganizerService.instance.copyTracks(
+        treeUri: destination,
+        files: <Map<String, Object?>>[
+          for (final track in list)
+            <String, Object?>{
+              'id': track.id,
+              'uri': track.uri,
+              'path': track.data ?? '',
+              'name': AutoOrganizerSettings.fileNameFor(track),
+              'size': track.size ?? 0,
+            },
+        ],
+      );
+      final byId = {for (final track in list) track.id: track};
+      final handledItems = <OrganizerCopyItem>[
+        ...report.copied,
+        ...report.skipped,
+      ];
+      final movedAt = DateTime.now().millisecondsSinceEpoch;
+      final manifest = <QuarantineEntry>[];
+      for (final item in handledItems) {
+        final track = byId[item.id];
+        if (track == null || item.uri.isEmpty) continue;
+        manifest.add(
+          QuarantineEntry(
+            id: item.uri,
+            originalPath: track.data ?? '',
+            originalUri: track.uri,
+            fileName: item.name,
+            quarantineUri: item.uri,
+            size: item.bytes,
+            movedAt: movedAt,
+            folderName: _quarantineDestinationName ?? 'Карантин',
+            sha256: item.sha256,
+          ),
+        );
+      }
+      if (manifest.isNotEmpty) {
+        await addQuarantineEntries(manifest);
+        await MediaOrganizerService.instance.writeQuarantineManifest(
+          treeUri: destination,
+          entries: <Map<String, Object?>>[
+            for (final entry in manifest)
+              <String, Object?>{
+                'uri': entry.quarantineUri,
+                'originalPath': entry.originalPath,
+                'originalUri': entry.originalUri,
+                'fileName': entry.fileName,
+                'size': entry.size,
+                'sha256': entry.sha256,
+                'movedAt': entry.movedAt,
+              },
+          ],
+        );
+      }
+      var deleted = 0;
+      if (report.ok && !report.cancelled && handledItems.isNotEmpty) {
+        // Пропущенные файлы тоже можно удалять: нативная часть сравнивает
+        // SHA-256, а не только имя и размер. Если подтверждение отменено,
+        // останутся и копии, и оригиналы.
+        final handledTracks = handledItems
+            .map((item) => byId[item.id])
+            .whereType<AudioTrack>()
+            .toList(growable: false);
+        if (handledTracks.isNotEmpty) {
+          deleted = (await deleteTracksDetailed(handledTracks)).length;
+        }
+      }
+      return AutoOrganizerRun(
+        requested: list.length,
+        copied: report.copied.length,
+        skipped: report.skipped.length,
+        failed: report.failed.length,
+        deleted: deleted,
+        pending: handledItems.length - deleted,
+        cancelled: report.cancelled,
+        error: report.ok ? null : (report.error ?? 'copy_failed'),
+      );
+    } finally {
+      _manualOrganizerRunning = false;
+    }
+  }
+
+  Future<void> setOrganizerDestination(String uri, String name) async {
+    final changed = _organizerDestinationUri != uri;
+    _organizerDestinationUri = uri;
+    _organizerDestinationName = name;
+    if (changed) {
+      _organizerLedger.bindDestination(uri);
+      _autoMovePaused = false;
+      _pendingMoves = <PendingMoveEntry>[];
+      unawaited(_savePendingMoves());
+      await _organizerLedger.persist(_prefsStore);
+    }
+    await _prefsStore.setString('organizer_destination_uri', uri);
+    await _prefsStore.setString('organizer_destination_name', name);
+    _notify('organizerDestination');
+  }
+
+  void clearOrganizerDestination() {
+    _organizerDestinationUri = null;
+    _organizerDestinationName = null;
+    _autoOrganizerTimer?.cancel();
+    _autoMovePaused = false;
+    _pendingMoves = <PendingMoveEntry>[];
+    _organizerLedger.bindDestination(null);
+    unawaited(_savePendingMoves());
+    unawaited(_organizerLedger.persist(_prefsStore));
+    unawaited(_prefsStore.remove('organizer_destination_uri'));
+    unawaited(_prefsStore.remove('organizer_destination_name'));
+    _notify('organizerDestination');
+  }
+
+  void setOrganizerMoveMode(bool value) {
+    if (_organizerMoveMode == value) return;
+    _organizerMoveMode = value;
+    unawaited(_prefsStore.setBool('organizer_move_mode', value));
+    _notify('organizerMoveMode');
+  }
+
+  AutoOrganizerSettings get autoOrganizerSettings => _autoOrganizer;
+  bool get autoOrganizerRunning => _autoOrganizerRunning;
+  bool get manualOrganizerRunning => _manualOrganizerRunning;
+
+  /// Результат последней авто-операции для уведомления в UI. Меняется только
+  /// при фоновом (не ручном) запуске; [autoOrganizerNoticeId] позволяет
+  /// отличить повторный одинаковый текст.
+  String? get autoOrganizerNotice => _autoOrganizerNotice;
+  int get autoOrganizerNoticeId => _autoOrganizerNoticeId;
+
+  void _publishAutoOrganizerNotice(AutoOrganizerRun run) {
+    _autoOrganizerNotice = 'Авто-организация: ${run.describe()}';
+    _autoOrganizerNoticeId += 1;
+    _notify('autoOrganizerNotice');
+  }
+
+  void setManualOrganizerRunning(bool value) {
+    _manualOrganizerRunning = value;
+    if (value) _autoOrganizerTimer?.cancel();
+  }
+
+  /// Любая операция с SAF уже выполняется.
+  bool get organizerBusy => _autoOrganizerRunning || _manualOrganizerRunning;
+  bool get autoOrganizerReady =>
+      _autoOrganizer.enabled && _organizerDestinationUri != null;
+
+  /// На Android 11+ пакетное удаление подтверждается системным диалогом.
+  /// На более старых версиях такого API нет, поэтому «перенос» и авто-перенос
+  /// недоступны: иначе файлы удалялись бы без системного подтверждения.
+  bool get systemDeleteConfirmationSupported =>
+      !Platform.isAndroid ||
+      (_androidApiLevel != null && _androidApiLevel! >= 30);
+
+  Future<void> _loadAndroidApiLevel() async {
+    if (!Platform.isAndroid) return;
+    final level = await MediaOrganizerService.instance.androidApiLevel();
+    if (level > 0) {
+      _androidApiLevel = level;
+      _notify('androidApiLevel');
+    }
+  }
+  bool get autoMovePaused => _autoMovePaused;
+  int get organizerLedgerSize => _organizerLedger.length;
+  int get autoOrganizerPendingMoves => _pendingMoves.length;
+
+  List<AudioTrack> _resolvePendingMoveTracks() {
+    final byId = {for (final track in _allTracks) track.id: track};
+    final missing = <int>{};
+    final result = <AudioTrack>[];
+    for (final entry in _pendingMoves) {
+      final track = byId[entry.id];
+      if (track == null || !_pendingMoveMatches(entry, track)) {
+        missing.add(entry.id);
+        continue;
+      }
+      result.add(track);
+    }
+    if (missing.isNotEmpty && _allTracks.isNotEmpty) {
+      // Если медиатека ещё не загрузилась, не считаем записи пропавшими:
+      // иначе подтверждение удаления потеряет сохранённый журнал ожидания.
+      _pendingMoves =
+          _pendingMoves.where((entry) => !missing.contains(entry.id)).toList();
+      unawaited(_savePendingMoves());
+    }
+    return result;
+  }
+
+  /// MediaStore ID может переиспользоваться после переиндексации. Перед
+  /// удалением источника сверяем сохранённые путь/размер/дату, иначе можно
+  /// удалить чужой файл, получивший тот же ID.
+  bool _pendingMoveMatches(PendingMoveEntry entry, AudioTrack track) {
+    final savedPath = entry.path?.trim();
+    final trackPath = track.data?.trim();
+    if (savedPath != null &&
+        savedPath.isNotEmpty &&
+        trackPath != null &&
+        trackPath.isNotEmpty &&
+        savedPath != trackPath) {
+      return false;
+    }
+    if (entry.size > 0 && (track.size ?? 0) > 0 && entry.size != track.size) {
+      return false;
+    }
+    final savedDate = entry.dateAdded ?? 0;
+    final trackDate = track.dateAdded ?? 0;
+    if (savedDate > 0 && trackDate > 0 && savedDate != trackDate) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _addPendingMoves(Iterable<AudioTrack> tracks) async {
+    final existing = _pendingMoves.map((entry) => entry.id).toSet();
+    for (final track in tracks) {
+      if (!existing.add(track.id)) continue;
+      _pendingMoves = <PendingMoveEntry>[
+        ..._pendingMoves,
+        PendingMoveEntry(
+          id: track.id,
+          uri: track.uri,
+          size: track.size ?? 0,
+          path: track.data,
+          dateAdded: track.dateAdded,
+        ),
+      ];
+    }
+    if (_pendingMoves.length > 4000) {
+      _pendingMoves = _pendingMoves.sublist(_pendingMoves.length - 4000);
+    }
+    await _savePendingMoves();
+  }
+
+  Future<void> _removePendingMoves(Set<int> ids) async {
+    if (ids.isEmpty) return;
+    _pendingMoves =
+        _pendingMoves.where((entry) => !ids.contains(entry.id)).toList();
+    await _savePendingMoves();
+  }
+
+  Future<void> _savePendingMoves() {
+    return _prefsStore.setString(
+      PendingMoveEntry.storageKey,
+      jsonEncode([for (final entry in _pendingMoves) entry.toJson()]),
+    );
+  }
+
+  /// Сколько треков подходит под текущие фильтры авто-организации.
+  int autoOrganizerCandidateCount({bool includeCurrent = false}) =>
+      autoOrganizerCandidates(includeCurrent: includeCurrent).length;
+
+  List<AudioTrack> autoOrganizerCandidates({bool includeCurrent = false}) {
+    final current = includeCurrent ? null : currentTrack;
+    return _allTracks.where((track) {
+      if (track.id == current?.id) return false;
+      if (!_autoOrganizer.allows(track)) return false;
+      if (_autoOrganizer.onlyNew &&
+          _organizerLedger.contains(AutoOrganizerSettings.trackKey(track))) {
+        return false;
+      }
+      return true;
+    }).toList(growable: false);
+  }
+
+  Future<void> setAutoOrganizerMode(AutoOrganizerMode mode) async {
+    if (_autoOrganizer.mode == mode) return;
+    _autoOrganizer = _autoOrganizer.copyWith(mode: mode);
+    if (mode == AutoOrganizerMode.off) {
+      _autoOrganizerTimer?.cancel();
+      _autoMovePaused = false;
+    }
+    if (mode != AutoOrganizerMode.move && _pendingMoves.isNotEmpty) {
+      // Копии уже созданы, но пользователь отказался от переноса. Оставляем
+      // оригиналы на месте и снимаем отложенное удаление.
+      _pendingMoves = <PendingMoveEntry>[];
+      _autoMovePaused = false;
+      await _savePendingMoves();
+    }
+    await _saveAutoOrganizerSettings();
+    _notify('autoOrganizerMode');
+  }
+
+  Future<void> setAutoOrganizerPreviewAcknowledged(bool value) async {
+    if (_autoOrganizer.previewAcknowledged == value) return;
+    _autoOrganizer =
+        _autoOrganizer.copyWith(previewAcknowledged: value);
+    await _saveAutoOrganizerSettings();
+    _notify('autoOrganizerPreview');
+  }
+
+  Future<void> updateAutoOrganizerSettings(
+    AutoOrganizerSettings settings,
+  ) async {
+    _autoOrganizer = settings;
+    await _saveAutoOrganizerSettings();
+    _notify('autoOrganizerSettings');
+  }
+
+  Future<void> resetAutoOrganizerLedger() async {
+    _organizerLedger.clear();
+    _autoMovePaused = false;
+    await _organizerLedger.persist(_prefsStore);
+    _notify('organizerLedger');
+  }
+
+  /// Отказывается от отложенного удаления источников. Копии остаются,
+  /// оригиналы тоже — это безопасная отмена, а не удаление.
+  Future<void> discardPendingMoves() async {
+    _pendingMoves = <PendingMoveEntry>[];
+    _autoMovePaused = false;
+    await _savePendingMoves();
+    _notify('organizerPendingMoves');
+  }
+
+  /// Продолжает перенос: просит Android подтвердить удаление источников,
+  /// для которых копии уже созданы и проверены. Новые файлы не копируются —
+  /// это отдельный запуск, чтобы не показывать два диалога подряд.
+  ///
+  /// Текущий трек не исключается: пользователь уже нажал «Подтвердить
+  /// удаление», и удаление текущего корректно остановит воспроизведение.
+  Future<AutoOrganizerRun?> resolvePendingMoves() async {
+    if (_autoOrganizerRunning || _manualOrganizerRunning) return null;
+    if (_autoOrganizer.mode != AutoOrganizerMode.move) return null;
+    if (!systemDeleteConfirmationSupported) {
+      return const AutoOrganizerRun(requested: 0, error: 'unsupported');
+    }
+
+    final pendingTracks = _resolvePendingMoveTracks().toList(growable: false);
+    if (pendingTracks.isEmpty) {
+      if (_pendingMoves.isNotEmpty) {
+        return const AutoOrganizerRun(requested: 0, error: 'library_loading');
+      }
+      _autoMovePaused = false;
+      await _savePendingMoves();
+      return const AutoOrganizerRun(requested: 0);
+    }
+
+    _autoOrganizerRunning = true;
+    _notify('autoOrganizerStart');
+    try {
+      final deletedIds = await deleteTracksDetailed(pendingTracks);
+      await _removePendingMoves(deletedIds);
+      final left = _pendingMoves.length;
+      _autoMovePaused = left > 0;
+      final summary = AutoOrganizerRun(
+        requested: pendingTracks.length,
+        deleted: deletedIds.length,
+        pending: left,
+        cancelled: deletedIds.length < pendingTracks.length,
+      );
+      _autoOrganizer = _autoOrganizer.copyWith(
+        lastRunAt: DateTime.now().millisecondsSinceEpoch,
+        lastResult: summary.describe(),
+        lastCopied: 0,
+        lastSkipped: 0,
+        lastFailed: 0,
+      );
+      await _saveAutoOrganizerSettings();
+      return summary;
+    } catch (_) {
+      return const AutoOrganizerRun(requested: 0, error: 'delete_failed');
+    } finally {
+      _autoOrganizerRunning = false;
+      _notify('autoOrganizerFinish');
+      _notify('organizerPendingMoves');
+    }
+  }
+
+  Future<void> _saveAutoOrganizerSettings() {
+    return _prefsStore.setString(
+      'auto_organizer_v1',
+      jsonEncode(_autoOrganizer.toJson()),
+    );
+  }
+
+  void _scheduleAutoOrganizer() {
+    final settings = _autoOrganizer;
+    if (!settings.enabled ||
+        !settings.runOnRefresh ||
+        _manualOrganizerRunning ||
+        _organizerDestinationUri == null) {
+      return;
+    }
+    _autoOrganizerTimer?.cancel();
+    _autoOrganizerTimer = Timer(const Duration(seconds: 4), () {
+      unawaited(runAutoOrganizer());
+    });
+  }
+
+  /// Запускает авто-организацию вручную или по расписанию.
+  ///
+  /// Копирование идёт в фоне через нативный SAF-мост. Для режима «Перенести»
+  /// после проверки копий открывается одно системное подтверждение удаления
+  /// источников; отмена оставляет и копии, и оригиналы.
+  Future<AutoOrganizerRun?> runAutoOrganizer({bool manual = false}) async {
+    final settings = _autoOrganizer;
+    if (_autoOrganizerRunning || _manualOrganizerRunning) return null;
+    if (settings.mode == AutoOrganizerMode.off) return null;
+    if (settings.mode == AutoOrganizerMode.move &&
+        !systemDeleteConfirmationSupported) {
+      if (!manual) return null;
+      return const AutoOrganizerRun(requested: 0, error: 'unsupported');
+    }
+    if (!manual && !settings.previewAcknowledged) return null;
+
+    final destination = _organizerDestinationUri;
+    if (destination == null || destination.isEmpty) {
+      if (!manual) return null;
+      return const AutoOrganizerRun(requested: 0, error: 'folder');
+    }
+    // Отложенное удаление подтверждает только пользователь. Авто-режим не
+    // должен открывать системный диалог при запуске приложения.
+    if (!manual && _pendingMoves.isNotEmpty) return null;
+    if (!manual && _autoMovePaused) return null;
+    if (!manual &&
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return null;
+    }
+
+    final current = currentTrack;
+    if (settings.mode == AutoOrganizerMode.move) {
+      final pendingTracks = _resolvePendingMoveTracks()
+          .where((track) => track.id != current?.id)
+          .toList(growable: false);
+      if (pendingTracks.isNotEmpty) {
+        final deletedIds = await deleteTracksDetailed(pendingTracks);
+        await _removePendingMoves(deletedIds);
+        final left = _pendingMoves.length;
+        if (left > 0) _autoMovePaused = true;
+        final summary = AutoOrganizerRun(
+          requested: pendingTracks.length,
+          deleted: deletedIds.length,
+          pending: left,
+        );
+        _autoOrganizer = _autoOrganizer.copyWith(
+          lastRunAt: DateTime.now().millisecondsSinceEpoch,
+          lastResult: summary.describe(),
+          lastCopied: 0,
+          lastSkipped: 0,
+          lastFailed: 0,
+        );
+        await _saveAutoOrganizerSettings();
+        _notify('autoOrganizerRun');
+        return summary;
+      }
+    }
+
+    final candidates = _allTracks.where((track) {
+      if (track.id == current?.id) return false;
+      if (!settings.allows(track)) return false;
+      if (settings.onlyNew &&
+          _organizerLedger.contains(AutoOrganizerSettings.trackKey(track))) {
+        return false;
+      }
+      return true;
+    }).toList(growable: false);
+
+    if (candidates.isEmpty) {
+      if (!manual) return null;
+      const empty = AutoOrganizerRun(requested: 0);
+      _autoOrganizer = _autoOrganizer.copyWith(
+        lastRunAt: DateTime.now().millisecondsSinceEpoch,
+        lastResult: empty.describe(),
+        lastCopied: 0,
+        lastSkipped: 0,
+        lastFailed: 0,
+      );
+      await _saveAutoOrganizerSettings();
+      _notify('autoOrganizerRun');
+      return empty;
+    }
+
+    _autoOrganizerRunning = true;
+    _notify('autoOrganizerStart');
+    AutoOrganizerRun? outcome;
+    try {
+      final files = <Map<String, Object?>>[
+        for (final track in candidates)
+          <String, Object?>{
+            'id': track.id,
+            'uri': track.uri,
+            'path': track.data ?? '',
+            'name': AutoOrganizerSettings.fileNameFor(track),
+            'size': track.size ?? 0,
+          },
+      ];
+      final report = await MediaOrganizerService.instance.copyTracks(
+        treeUri: destination,
+        files: files,
+      );
+      final byId = {for (final track in candidates) track.id: track};
+      final handled = <int, AudioTrack>{};
+      for (final item in <OrganizerCopyItem>[
+        ...report.copied,
+        ...report.skipped,
+      ]) {
+        final track = byId[item.id];
+        if (track != null) handled[track.id] = track;
+      }
+      if (handled.isNotEmpty) {
+        _organizerLedger.addAll(
+          handled.values.map(AutoOrganizerSettings.trackKey),
+        );
+        await _organizerLedger.persist(_prefsStore);
+      }
+
+      var deleted = 0;
+      var pending = 0;
+      if (settings.mode == AutoOrganizerMode.move &&
+          handled.isNotEmpty &&
+          !report.cancelled &&
+          report.ok) {
+        final handledTracks = handled.values.toList(growable: false);
+        // Журнал ожидания сохраняем до диалога: если приложение будет убито
+        // во время системного подтверждения, копии не потеряются. Сюда входят
+        // и пропущенные файлы: их содержимое уже сверено по SHA-256.
+        await _addPendingMoves(handledTracks);
+        final canRequestDeletion = manual ||
+            WidgetsBinding.instance.lifecycleState ==
+                AppLifecycleState.resumed;
+        if (canRequestDeletion) {
+          final deletedIds = await deleteTracksDetailed(handledTracks);
+          await _removePendingMoves(deletedIds);
+          deleted = deletedIds.length;
+          pending = _pendingMoves.length;
+          if (pending > 0) _autoMovePaused = true;
+        } else {
+          // Приложение ушло в фон, пока шло копирование. Не показываем
+          // системный диалог поверх чужого экрана: подтверждение выполнит
+          // пользователь, когда вернётся.
+          pending = _pendingMoves.length;
+          _autoMovePaused = true;
+        }
+      }
+
+      final summary = AutoOrganizerRun(
+        requested: candidates.length,
+        copied: report.copied.length,
+        skipped: report.skipped.length,
+        failed: report.failed.length,
+        deleted: deleted,
+        pending: pending,
+        cancelled: report.cancelled,
+        error: report.ok ? null : (report.error ?? 'copy_failed'),
+      );
+      _autoOrganizer = _autoOrganizer.copyWith(
+        lastRunAt: DateTime.now().millisecondsSinceEpoch,
+        lastResult: summary.describe(),
+        lastCopied: report.copied.length,
+        lastSkipped: report.skipped.length,
+        lastFailed: report.failed.length,
+      );
+      outcome = summary;
+      await _saveAutoOrganizerSettings();
+      return summary;
+    } catch (_) {
+      final summary = AutoOrganizerRun(
+        requested: candidates.length,
+        error: 'copy_failed',
+      );
+      outcome = summary;
+      _autoOrganizer = _autoOrganizer.copyWith(
+        lastRunAt: DateTime.now().millisecondsSinceEpoch,
+        lastResult: summary.describe(),
+      );
+      await _saveAutoOrganizerSettings();
+      return summary;
+    } finally {
+      _autoOrganizerRunning = false;
+      if (!manual && outcome != null) {
+        _publishAutoOrganizerNotice(outcome);
+      }
+      _notify('autoOrganizerFinish');
+    }
+  }
   bool get resumePlayback => _resumePlayback;
   bool get mediaServiceReady => _audioHandler != null;
   String? get mediaServiceError => _mediaServiceError;
@@ -550,10 +1602,17 @@ class PlayerProvider extends ChangeNotifier {
   /// Delete a selected batch with one Android system confirmation when the
   /// platform provides MediaStore.createDeleteRequest.
   Future<int> deleteTracks(Iterable<AudioTrack> tracks) async {
+    return (await deleteTracksDetailed(tracks)).length;
+  }
+
+  /// Как [deleteTracks], но возвращает ID реально удалённых файлов.
+  /// Нужен авто-переносу, чтобы повторять подтверждение только для тех
+  /// источников, которые пользователь оставил.
+  Future<Set<int>> deleteTracksDetailed(Iterable<AudioTrack> tracks) async {
     final requested = <int, AudioTrack>{
       for (final track in tracks) track.id: track,
     };
-    if (requested.isEmpty) return 0;
+    if (requested.isEmpty) return <int>{};
 
     try {
       final deletedIds = await _deleteChannel.invokeListMethod<int>(
@@ -566,22 +1625,26 @@ class PlayerProvider extends ChangeNotifier {
             },
           ) ??
           const <int>[];
-      var deletedCount = 0;
+      final deleted = <int>{};
       for (final id in deletedIds.toSet()) {
         final track = requested[id];
         if (track == null) continue;
         await _removeDeletedTrackFromLibrary(track);
-        deletedCount++;
+        deleted.add(id);
       }
-      return deletedCount;
+      return deleted;
     } catch (_) {
-      return 0;
+      return <int>{};
     }
   }
 
   Future<void> _removeDeletedTrackFromLibrary(AudioTrack track) async {
     final deletedId = track.id;
     _allTracks.removeWhere((t) => t.id == deletedId);
+    _libraryRawTracks.removeWhere((t) => t.id == deletedId);
+    if (_ignoredTracks.isNotEmpty) {
+      _ignoredTracks.removeWhere((t) => t.id == deletedId);
+    }
     _invalidateFolderCache();
     _invalidateCategoryCache();
     _favoriteIds.removeWhere((id) => id == deletedId);
@@ -744,6 +1807,7 @@ class PlayerProvider extends ChangeNotifier {
   bool _playbackStartedByUser = false;
 
   Future<void> _init() async {
+    unawaited(_loadAndroidApiLevel());
     final rescue = _rescue;
     if (rescue != null) await rescue.ready;
     final prefsFuture = _resolvedPrefsFuture;
@@ -876,6 +1940,12 @@ class PlayerProvider extends ChangeNotifier {
     if (!_xBoostTouched && rescue.use('x_boost')) {
       final saved = rescue.get('x_boost');
       if (saved is bool) _xBoost = saved;
+    }
+    if (!_ignoreRulesTouched && rescue.use('ignore_rules')) {
+      _ignoreRules = IgnoreRule.decodeList(rescue.get('ignore_rules'));
+      if (_libraryRawTracks.isNotEmpty) {
+        _applyIgnoreFilters(notify: false);
+      }
     }
 
     _stateLoaded = true;
@@ -1168,6 +2238,9 @@ class PlayerProvider extends ChangeNotifier {
       _notify('_handleIndexEvent');
       WidgetService.playerChanged(this);
     }
+    if (_finishIgnoredTrackId != null) {
+      unawaited(_removeFinishedIgnoredTrack());
+    }
   }
 
   /// Рекомендация №6: версия схемы настроек. Без неё ad-hoc миграции
@@ -1216,6 +2289,65 @@ class PlayerProvider extends ChangeNotifier {
     _defaultSpeed = _readDouble(prefs, 'default_speed', 1.0);
     perfOverlay.value = _readBool(prefs, 'perf_overlay', false);
     _hideUnknownArtist = _readBool(prefs, 'hide_unknown', false);
+    _organizerDestinationUri = _readString(prefs, 'organizer_destination_uri');
+    _organizerDestinationName =
+        _readString(prefs, 'organizer_destination_name');
+    _organizerMoveMode = _readBool(prefs, 'organizer_move_mode', false);
+    _quarantineDestinationUri =
+        _readString(prefs, 'quarantine_destination_uri');
+    _quarantineDestinationName =
+        _readString(prefs, 'quarantine_destination_name');
+    _duplicateToleranceMs =
+        _readInt(prefs, 'duplicate_scan_tolerance_ms', 2000)
+            .clamp(0, 10000)
+            .toInt();
+    final rawAutoOrganizer = _readString(prefs, 'auto_organizer_v1');
+    if (rawAutoOrganizer != null && rawAutoOrganizer.isNotEmpty) {
+      try {
+        _autoOrganizer = AutoOrganizerSettings.fromJson(
+          jsonDecode(rawAutoOrganizer),
+        );
+      } catch (_) {
+        _autoOrganizer = const AutoOrganizerSettings();
+      }
+    }
+    final storedLedgerDestination =
+        _readString(prefs, OrganizerLedger.destinationKey);
+    _organizerLedger = OrganizerLedger.decode(
+      prefs.getStringList(OrganizerLedger.storageKey),
+      destination: _organizerDestinationUri,
+    );
+    if (storedLedgerDestination != _organizerDestinationUri) {
+      _organizerLedger.clear();
+    }
+    final rawPendingMoves = _readString(prefs, PendingMoveEntry.storageKey);
+    if (rawPendingMoves != null && rawPendingMoves.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawPendingMoves);
+        if (decoded is List) {
+          _pendingMoves = decoded
+              .map(PendingMoveEntry.fromJson)
+              .whereType<PendingMoveEntry>()
+              .toList();
+        }
+      } catch (_) {
+        _pendingMoves = <PendingMoveEntry>[];
+      }
+    }
+    if (!_ignoreRulesTouched) {
+      final rescued = _rescue?.use('ignore_rules') == true
+          ? _rescue!.get('ignore_rules')
+          : null;
+      _ignoreRules = IgnoreRule.decodeList(
+        rescued ?? prefs.get('ignore_rules_v1'),
+      );
+      if (_libraryRawTracks.isNotEmpty) {
+        _applyIgnoreFilters(notify: false);
+      }
+    }
+    _quarantineEntries = QuarantineEntry.decodeList(
+      prefs.get(QuarantineEntry.storageKey),
+    );
     _resumePlayback = _readBool(prefs, 'resume_playback', false);
     _notifCustomActions = _readBool(prefs, 'notif_custom_actions', true);
     _audioHandler?.setUseCustomActions(_notifCustomActions);
@@ -1764,6 +2896,7 @@ class PlayerProvider extends ChangeNotifier {
     if (index < 0 || index >= tracks.length) return;
 
     _playlist = tracks;
+    _finishIgnoredTrackId = null;
     _switchingSource = true;
     try {
       await _buildNativeSlice(index, force: true);
@@ -3609,14 +4742,14 @@ class PlayerProvider extends ChangeNotifier {
   Future<void> _performTrackScan({required bool preparePlayback}) async {
     final raw = await _querySongsRaw();
     final previous = _allTracks;
-    _allTracks = raw.map(_trackFromRaw).toList();
+    _libraryRawTracks = raw.map(_trackFromRaw).toList();
+    _applyIgnoreFilters(notify: false);
     if (_favoritesLoaded) {
       _reconcileFavoriteMembership();
       if (_favoritesDirty) unawaited(_saveFavorites());
     }
-    final refreshed = sortTracks(_allTracks, _sortOrder);
+    final refreshed = _allTracks;
     final changed = !_sameLibrarySnapshot(previous, refreshed);
-    _allTracks = refreshed;
     if (changed) {
       _invalidateFolderCache();
       _invalidateCategoryCache();
@@ -3634,6 +4767,7 @@ class PlayerProvider extends ChangeNotifier {
     if (changed) {
       // Heavy aggregates are only precomputed when the library actually changed.
       unawaited(_precomputeAggregates());
+      _scheduleAutoOrganizer();
     }
     DebugLog.log(
       'MediaStore scan: ${_allTracks.length} tracks, changed=$changed',
@@ -3706,6 +4840,7 @@ class PlayerProvider extends ChangeNotifier {
     if (initial.isEmpty) return;
 
     _playlist = initial;
+    _finishIgnoredTrackId = null;
     _switchingSource = true;
     try {
       await _buildNativeSlice(0, force: true);
@@ -3784,6 +4919,7 @@ class PlayerProvider extends ChangeNotifier {
     try {
       if (!sameList) {
         _playlist = List<AudioTrack>.from(tracks);
+        _finishIgnoredTrackId = null;
         // B1: новый состав очереди — порядок shuffle пересобираем.
         if (_shuffleMode) _rebuildShuffleOrder();
         _persistQueueSnapshot();
@@ -4052,6 +5188,46 @@ class PlayerProvider extends ChangeNotifier {
         return;
       }
       _notify('sleepTrackCountdown');
+    }
+    final finishId = _finishIgnoredTrackId;
+    final finishTrack = currentTrack;
+    var finishingIgnored = false;
+    if (finishId != null && finishTrack?.id == finishId) {
+      final track = finishTrack!;
+      finishingIgnored =
+          _ignoreRules.any((rule) => rule.enabled && rule.matches(track));
+      if (!finishingIgnored) _finishIgnoredTrackId = null;
+    }
+    if (finishingIgnored) {
+      _finishIgnoredTrackId = null;
+      _playlist = _playlist
+          .where((track) => track.id != finishId)
+          .toList(growable: false);
+      _position = Duration.zero;
+      if (_playlist.isEmpty) {
+        _currentIndex = -1;
+        _duration = Duration.zero;
+        _isPlaying = false;
+        _notify('ignoreRulesQueue');
+        return;
+      }
+      if (_repeatMode == PlayerRepeatMode.off) {
+        _currentIndex = _playlist.length - 1;
+        _duration = Duration(
+          milliseconds: _playlist[_currentIndex].duration,
+        );
+        _isPlaying = false;
+        await _audioPlayer.pause();
+        await _rebuildPlaylist();
+        _notify('ignoreRulesQueue');
+        return;
+      }
+      _currentIndex = 0;
+      _duration = Duration(milliseconds: _playlist.first.duration);
+      if (_shuffleMode) _rebuildShuffleOrder();
+      await _rebuildPlaylist();
+      _notify('ignoreRulesQueue');
+      return;
     }
     if (_repeatMode == PlayerRepeatMode.one) {
       // B2: при нативном LoopMode.one повтор делает ExoPlayer; этот путь —
@@ -4824,6 +6000,7 @@ class PlayerProvider extends ChangeNotifier {
   @override
   void dispose() {
     _mediaStoreRefreshTimer?.cancel();
+    _autoOrganizerTimer?.cancel();
     _mediaStoreSubscription?.cancel();
     _sleepTimer?.cancel();
     _noisySub?.cancel();

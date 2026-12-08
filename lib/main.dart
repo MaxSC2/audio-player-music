@@ -18,6 +18,10 @@ import 'services/bridge_service.dart';
 import 'services/widget_service.dart';
 import 'state/palette_controller.dart';
 import 'ui/theme.dart';
+import 'widgets/neon_snack.dart';
+
+final GlobalKey<ScaffoldMessengerState> _appMessengerKey =
+    GlobalKey<ScaffoldMessengerState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -62,6 +66,7 @@ Future<void> main() async {
     prefsFuture: prefsFuture,
     rescue: rescue,
   );
+  _bindAutoOrganizerNotices(playerProvider);
   WidgetsBinding.instance.addObserver(
     _RescueLifecycleObserver(rescue, playerProvider),
   );
@@ -146,6 +151,27 @@ Future<void> _bootstrap(
   }
 }
 
+/// Показывает результат фоновой авто-организации, даже если пользователь
+/// находится на другом экране. Ручные запуски отчитываются на своём экране.
+void _bindAutoOrganizerNotices(PlayerProvider player) {
+  var lastId = player.autoOrganizerNoticeId;
+  player.addListener(() {
+    if (player.autoOrganizerNoticeId == lastId) return;
+    lastId = player.autoOrganizerNoticeId;
+    final message = player.autoOrganizerNotice;
+    if (message == null || message.isEmpty) return;
+    final messenger = _appMessengerKey.currentState;
+    if (messenger == null) return;
+    showNeonSnackOn(
+      messenger,
+      message,
+      icon: Icons.drive_file_move_rounded,
+      accent: AppTheme.accentCyan,
+      duration: const Duration(seconds: 4),
+    );
+  });
+}
+
 Future<void> _withUiTimeout(Future<void> future, String label) async {
   try {
     await future.timeout(const Duration(seconds: 2));
@@ -227,6 +253,7 @@ class NeonWaveApp extends StatelessWidget {
     return MaterialApp(
       title: 'NeonWave',
       debugShowCheckedModeBanner: false,
+      scaffoldMessengerKey: _appMessengerKey,
       theme: AppTheme.dark,
       home: BootGate(
         bootFuture: bootFuture,

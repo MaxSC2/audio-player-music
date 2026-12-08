@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/audio_track.dart';
+import '../models/ignore_rule.dart';
 import '../providers/player_provider.dart';
 import '../ui/theme.dart';
 import 'neon_snack.dart';
@@ -206,12 +207,175 @@ class TrackActionsSheet extends StatelessWidget {
           },
         ),
         _ActionTile(
+          icon: Icons.visibility_off_rounded,
+          label: 'Не в плеер',
+          accent: AppTheme.accentAmber,
+          onTap: () => _confirmIgnore(context, player),
+        ),
+        if (_folderOf(track) != null)
+          _ActionTile(
+            icon: Icons.folder_off_rounded,
+            label: 'Скрыть всю папку',
+            accent: AppTheme.accentAmber,
+            onTap: () => _confirmIgnoreFolder(context, player),
+          ),
+        _ActionTile(
           icon: Icons.delete_outline_rounded,
           label: 'Удалить',
           accent: const Color(0xFFEF4444),
           onTap: () => _confirmDelete(context, player),
         ),
       ],
+    );
+  }
+
+  Future<void> _confirmIgnore(
+    BuildContext context,
+    PlayerProvider player,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final isCurrent = player.currentTrack?.id == track.id;
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: AppTheme.cardBorder),
+        ),
+        title: Text(
+          'Скрыть из плеера?',
+          style: TextStyle(color: AppTheme.textPrimary),
+        ),
+        content: Text(
+          isCurrent
+              ? '«${track.title}» исчезнет из библиотеки, поиска и очереди, '
+                  'но останется на диске. Сейчас этот трек играет — выберите, '
+                  'остановить его сразу или дать доиграть.'
+              : '«${track.title}» исчезнет из библиотеки, поиска и очереди, но '
+                  'останется на диске. Вернуть можно в Настройках → Игнор-лист.',
+          style: TextStyle(color: AppTheme.textMuted),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(
+              'Отмена',
+              style: TextStyle(color: AppTheme.textSecondary),
+            ),
+          ),
+          if (isCurrent)
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Остановить и скрыть'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(isCurrent ? 'Доиграть и скрыть' : 'Скрыть'),
+          ),
+        ],
+      ),
+    );
+    if (result == null || !context.mounted) return;
+    await player.addIgnoreRuleForTrack(
+      track,
+      keepCurrentPlaying: isCurrent && result,
+    );
+    if (!context.mounted) return;
+    Navigator.pop(context);
+    showNeonSnackOn(
+      messenger,
+      '«${track.title}» скрыт из плеера',
+      icon: Icons.visibility_off_rounded,
+      accent: AppTheme.accentAmber,
+    );
+  }
+
+  static String? _folderOf(AudioTrack track) {
+    final raw = track.data?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    final normalized = raw.replaceAll('\\', '/');
+    final index = normalized.lastIndexOf('/');
+    if (index <= 0) return null;
+    return normalized.substring(0, index);
+  }
+
+  Future<void> _confirmIgnoreFolder(
+    BuildContext context,
+    PlayerProvider player,
+  ) async {
+    final folder = _folderOf(track);
+    if (folder == null) return;
+    final label = folder.substring(folder.lastIndexOf('/') + 1);
+    final messenger = ScaffoldMessenger.of(context);
+    final count = player.countTracksMatchingRule(
+      path: folder,
+      type: IgnoreRuleType.folder,
+    );
+    final current = player.currentTrack;
+    final hidesCurrent = current != null &&
+        IgnoreRule(
+          id: 'preview',
+          type: IgnoreRuleType.folder,
+          path: IgnoreRule.normalizePath(folder),
+          label: '',
+        ).matches(current);
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: AppTheme.cardBorder),
+        ),
+        title: Text(
+          'Скрыть папку «$label»?',
+          style: TextStyle(color: AppTheme.textPrimary),
+        ),
+        content: Text(
+          'Из библиотеки, поиска, очереди и дублей исчезнут все аудиофайлы '
+          'в этой папке и подпапках — сейчас это $count треков. Файлы '
+          'останутся на диске. Вернуть можно в Настройках → Игнор-лист.'
+          '${hidesCurrent ? '\n\nСейчас играет трек из этой папки — выберите, '
+              'остановить его сразу или дать доиграть.' : ''}',
+          style: TextStyle(color: AppTheme.textMuted),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(
+              'Отмена',
+              style: TextStyle(color: AppTheme.textSecondary),
+            ),
+          ),
+          if (hidesCurrent)
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Остановить и скрыть'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(
+              hidesCurrent ? 'Доиграть и скрыть' : 'Скрыть папку',
+            ),
+          ),
+        ],
+      ),
+    );
+    if (result == null || !context.mounted) return;
+    await player.addIgnoreRule(
+      path: folder,
+      type: IgnoreRuleType.folder,
+      label: label,
+      keepCurrentPlaying: hidesCurrent && result,
+    );
+    if (!context.mounted) return;
+    Navigator.pop(context);
+    showNeonSnackOn(
+      messenger,
+      'Папка «$label» скрыта из плеера',
+      icon: Icons.folder_off_rounded,
+      accent: AppTheme.accentAmber,
     );
   }
 
