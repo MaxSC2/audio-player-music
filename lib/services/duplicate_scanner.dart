@@ -7,6 +7,12 @@ import 'media_hash_cache.dart';
 /// детерминированная функция.
 typedef TrackHasher = Future<String?> Function(AudioTrack track);
 
+/// Быстрый отпечаток файла по нескольким небольшим блокам (начало, середина,
+/// конец). Совпадение быстрых отпечатков ничего не гарантирует, а вот различие
+/// доказывает, что файлы не идентичны. `null` — прочитать не удалось,
+/// поэтому файл нужно проверить полным SHA-256.
+typedef TrackQuickHasher = Future<String?> Function(AudioTrack track);
+
 /// Полный скан дублей: SHA-256 для категории «100%» и метаданные для
 /// «Требуют проверки».
 ///
@@ -15,6 +21,7 @@ typedef TrackHasher = Future<String?> Function(AudioTrack track);
 Future<DuplicateReport?> scanDuplicateReport({
   required Iterable<AudioTrack> tracks,
   required TrackHasher hasher,
+  TrackQuickHasher? quickHasher,
   MediaHashCache? cache,
   int durationToleranceMs = 2000,
   void Function(DuplicateScanProgress progress)? onProgress,
@@ -44,6 +51,85 @@ Future<DuplicateReport?> scanDuplicateReport({
   }
 
   final total = hashCandidates.length;
+  var quickChecked = 0;
+  var prefiltered = 0;
+  final fullCandidates = <AudioTrack>[];
+
+  if (quickHasher != null && hashCandidates.isNotEmpty) {
+    // Этап 1: читаем только небольшие блоки. Если у файлов одинакового
+    // размера различаются начало/середина/конец, они не могут быть
+    // побайтовыми копиями — полный SHA-256 им не нужен.
+    final signatures = <int, String?>{};
+    onProgress?.call(
+      DuplicateScanProgress(
+        checked: 0,
+        total: total,
+        phase: DuplicateScanPhase.quick,
+      ),
+    );
+    for (final track in hashCandidates) {
+      if (isCancelled?.call() == true) return null;
+      onProgress?.call(
+        DuplicateScanProgress(
+          checked: quickChecked,
+          total: total,
+          currentTitle: track.title,
+          phase: DuplicateScanPhase.quick,
+        ),
+      );
+      String? signature;
+      try {
+        signature = await quickHasher(track);
+      } catch (_) {
+        signature = null;
+      }
+      signatures[track.id] = signature;
+      quickChecked++;
+      onProgress?.call(
+        DuplicateScanProgress(
+          checked: quickChecked,
+          total: total,
+          currentTitle: track.title,
+          phase: DuplicateScanPhase.quick,
+        ),
+      );
+    }
+    if (isCancelled?.call() == true) return null;
+
+    final bySignature = <String, List<AudioTrack>>{};
+    final unreadableSizes = <int>{};
+    for (final track in hashCandidates) {
+      final signature = signatures[track.id];
+      if (signature == null || signature.isEmpty) {
+        // Не смогли прочитать быстрый отпечаток. Проверяем полным SHA-256
+        // весь размер, иначе можно пропустить копию.
+        unreadableSizes.add(track.size ?? 0);
+      } else {
+        final key = '${track.size}\u0000$signature';
+        (bySignature[key] ??= <AudioTrack>[]).add(track);
+      }
+    }
+
+    final mustHashIds = <int>{};
+    for (final group in bySignature.values) {
+      if (group.length > 1) {
+        mustHashIds.addAll(group.map((track) => track.id));
+      }
+    }
+    for (final track in hashCandidates) {
+      if (unreadableSizes.contains(track.size ?? 0)) {
+        mustHashIds.add(track.id);
+      }
+    }
+    for (final track in hashCandidates) {
+      if (mustHashIds.contains(track.id)) fullCandidates.add(track);
+    }
+    prefiltered = total - fullCandidates.length;
+  } else {
+    fullCandidates.addAll(hashCandidates);
+  }
+
+  final fullTotal = fullCandidates.length;
   var checked = 0;
   var hashed = 0;
   var cacheHits = 0;
@@ -51,17 +137,24 @@ Future<DuplicateReport?> scanDuplicateReport({
   final hashes = <int, String>{};
   final failedHashIds = <int>{};
 
-  onProgress?.call(DuplicateScanProgress(checked: 0, total: total));
+  onProgress?.call(
+    DuplicateScanProgress(
+      checked: 0,
+      total: fullTotal,
+      phase: DuplicateScanPhase.full,
+    ),
+  );
 
-  for (final track in hashCandidates) {
+  for (final track in fullCandidates) {
     if (isCancelled?.call() == true) return null;
     onProgress?.call(
       DuplicateScanProgress(
         checked: checked,
-        total: total,
+        total: fullTotal,
         currentTitle: track.title,
         hashed: hashed,
         fromCache: cacheHits,
+        phase: DuplicateScanPhase.full,
       ),
     );
 
@@ -88,10 +181,11 @@ Future<DuplicateReport?> scanDuplicateReport({
     onProgress?.call(
       DuplicateScanProgress(
         checked: checked,
-        total: total,
+        total: fullTotal,
         currentTitle: track.title,
         hashed: hashed,
         fromCache: cacheHits,
+        phase: DuplicateScanPhase.full,
       ),
     );
   }
@@ -101,7 +195,7 @@ Future<DuplicateReport?> scanDuplicateReport({
 
   // Группируем по «размер + хеш». Размер обязателен: без него 100% нет.
   final exactByIdentity = <String, List<AudioTrack>>{};
-  for (final track in hashCandidates) {
+  for (final track in fullCandidates) {
     final sha = hashes[track.id];
     final size = track.size;
     if (sha == null || size == null || size <= 0) continue;
@@ -151,10 +245,11 @@ Future<DuplicateReport?> scanDuplicateReport({
     exactGroups: exactGroups,
     reviewGroups: reviewGroups,
     totalCandidates: total,
-    checkedFiles: checked,
+    checkedFiles: quickHasher != null ? total : checked,
     hashedFiles: hashed,
     cacheHits: cacheHits,
     failedHashes: failed,
+    prefilteredFiles: prefiltered,
   );
 }
 

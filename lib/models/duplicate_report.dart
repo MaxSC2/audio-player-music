@@ -44,6 +44,13 @@ class ReviewDuplicateGroup {
   final bool containsExactCopy;
 }
 
+/// Этап проверки дублей.
+///
+/// [quick] — чтение небольших участков файла, чтобы отсеять заведомо разные
+/// файлы одинакового размера. [full] — полный SHA-256 только для оставшихся
+/// кандидатов.
+enum DuplicateScanPhase { quick, full }
+
 class DuplicateScanProgress {
   const DuplicateScanProgress({
     required this.checked,
@@ -51,6 +58,7 @@ class DuplicateScanProgress {
     this.currentTitle,
     this.hashed,
     this.fromCache = 0,
+    this.phase = DuplicateScanPhase.full,
   });
 
   final int checked;
@@ -58,6 +66,9 @@ class DuplicateScanProgress {
   final String? currentTitle;
   final int? hashed;
   final int fromCache;
+  final DuplicateScanPhase phase;
+
+  bool get isQuickPhase => phase == DuplicateScanPhase.quick;
 
   double get fraction => total <= 0 ? 1 : (checked / total).clamp(0, 1);
 }
@@ -71,6 +82,7 @@ class DuplicateReport {
     this.hashedFiles = 0,
     this.cacheHits = 0,
     this.failedHashes = 0,
+    this.prefilteredFiles = 0,
   });
 
   final List<ExactDuplicateGroup> exactGroups;
@@ -80,6 +92,9 @@ class DuplicateReport {
   final int hashedFiles;
   final int cacheHits;
   final int failedHashes;
+
+  /// Сколько файлов отсеяла быстрая проверка без полного SHA-256.
+  final int prefilteredFiles;
 
   int get exactFileCount =>
       exactGroups.fold<int>(0, (sum, group) => sum + group.tracks.length);

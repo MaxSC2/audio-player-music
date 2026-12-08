@@ -169,10 +169,17 @@ class MainActivity : AudioServiceActivity() {
                 else -> result.notImplemented()
             }
         }
-        MethodChannel(
+        val acousticChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             AcousticFingerprintBridge.CHANNEL,
-        ).setMethodCallHandler(AcousticFingerprintBridge(applicationContext))
+        )
+        val acousticBridge = AcousticFingerprintBridge(applicationContext) {
+            try {
+                acousticChannel.invokeMethod("cancelRequested", null)
+            } catch (_: Exception) {
+            }
+        }
+        acousticChannel.setMethodCallHandler(acousticBridge)
         val widgetChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WIDGET_CHANNEL)
         WidgetBridge.channel = widgetChannel
         widgetChannel.setMethodCallHandler { call, result ->
@@ -1005,6 +1012,13 @@ class MainActivity : AudioServiceActivity() {
             pendingDeleteResult = null
             pending?.success(resultCode == android.app.Activity.RESULT_OK)
         }
+    }
+
+    override fun onDestroy() {
+        // Скан живёт в Dart-изоляте. Если activity уничтожается, продолжать
+        // его уже некому — убираем foreground-уведомление и сервис.
+        AcousticScanService.stop(this)
+        super.onDestroy()
     }
 
     /** SHA-256 содержимого content:// URI для проверки дублей. */

@@ -38,9 +38,67 @@ class AcousticFingerprintService {
 
   static const MethodChannel _channel = MethodChannel('neonwave/acoustic');
 
+  /// Вызывается, когда пользователь нажал «Остановить» в уведомлении.
+  static void Function()? onCancelRequested;
+
+  static bool _handlerInstalled = false;
+
+  static void _installHandler() {
+    if (_handlerInstalled) return;
+    _handlerInstalled = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'cancelRequested') {
+        onCancelRequested?.call();
+      }
+    });
+  }
+
   static const int defaultMaxSeconds = 90;
   static const double defaultThreshold = 0.78;
   static const int defaultMaxShift = 16;
+
+  /// Включает foreground-режим, чтобы Android не замораживал скан при
+  /// свёрнутом приложении. Возвращает `false`, если сервис недоступен —
+  /// тогда скан всё равно работает, но только на переднем плане.
+  Future<bool> startForegroundScan(int total) async {
+    _installHandler();
+    try {
+      return await _channel.invokeMethod<bool>(
+            'startForegroundScan',
+            <String, Object>{'total': total},
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> updateForegroundScan({
+    required int checked,
+    required int total,
+    String? title,
+  }) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'updateForegroundScan',
+        <String, Object>{
+          'checked': checked,
+          'total': total,
+          if (title != null) 'title': title,
+        },
+      );
+    } catch (_) {
+      // Прогресс в уведомлении — не критичная часть скана.
+    }
+  }
+
+  Future<void> stopForegroundScan() async {
+    try {
+      await _channel.invokeMethod<void>('stopForegroundScan');
+    } catch (_) {
+      // Сервис мог уже остановиться вместе с процессом.
+    }
+  }
 
   Future<bool> isAvailable() async {
     try {

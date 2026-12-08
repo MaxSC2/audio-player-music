@@ -28,7 +28,10 @@ import kotlin.math.min
  *
  * The scanner is always user-initiated. This class never deletes or moves files.
  */
-class AcousticFingerprintBridge(private val context: Context) :
+class AcousticFingerprintBridge(
+    private val context: Context,
+    private val onCancelRequested: (() -> Unit)? = null,
+) :
     MethodChannel.MethodCallHandler {
 
     companion object {
@@ -55,8 +58,17 @@ class AcousticFingerprintBridge(private val context: Context) :
     }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cancelEpoch = AtomicLong(0)
+    private val cancelRequested = AtomicBoolean(false)
     private val activeFingerprints = AtomicInteger(0)
     private val groupBusy = AtomicBoolean(false)
+
+    init {
+        AcousticScanService.cancelHandler = {
+            cancelRequested.set(true)
+            cancelEpoch.incrementAndGet()
+            onCancelRequested?.invoke()
+        }
+    }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
@@ -69,7 +81,34 @@ class AcousticFingerprintBridge(private val context: Context) :
             )
 
             "cancel" -> {
+                cancelRequested.set(true)
                 cancelEpoch.incrementAndGet()
+                result.success(true)
+            }
+
+            "startForegroundScan" -> {
+                val total = (call.argument<Number>("total")?.toInt() ?: 0)
+                    .coerceAtLeast(0)
+                cancelRequested.set(false)
+                AcousticScanService.start(context, total)
+                result.success(true)
+            }
+
+            "updateForegroundScan" -> {
+                val checked = (call.argument<Number>("checked")?.toInt() ?: 0)
+                    .coerceAtLeast(0)
+                val total = (call.argument<Number>("total")?.toInt() ?: 0)
+                    .coerceAtLeast(0)
+                AcousticScanService.update(
+                    checked,
+                    total,
+                    call.argument<String>("title"),
+                )
+                result.success(true)
+            }
+
+            "stopForegroundScan" -> {
+                AcousticScanService.stop(context)
                 result.success(true)
             }
 
@@ -83,6 +122,10 @@ class AcousticFingerprintBridge(private val context: Context) :
     private fun handleFingerprint(call: MethodCall, result: MethodChannel.Result) {
         if (!libraryLoaded) {
             result.error("native_unavailable", "Акустический движок недоступен", null)
+            return
+        }
+        if (cancelRequested.get()) {
+            result.error("cancelled", "Сканирование отменено", null)
             return
         }
         val active = activeFingerprints.incrementAndGet()
@@ -200,7 +243,9 @@ class AcousticFingerprintBridge(private val context: Context) :
         }
         var lastError: Throwable? = null
         for (source in sources) {
-            if (cancelEpoch.get() != epoch) throw CancelledException()
+            if (cancelRequested.get() || cancelEpoch.get() != epoch) {
+                throw CancelledException()
+            }
             try {
                 return decodeFingerprintSource(source, maxSeconds, epoch)
             } catch (cancelled: CancelledException) {
@@ -208,7 +253,9 @@ class AcousticFingerprintBridge(private val context: Context) :
             } catch (error: Throwable) {
                 lastError = error
                 Log.w(TAG, "cannot fingerprint $source", error)
-                if (cancelEpoch.get() != epoch) throw CancelledException()
+                if (cancelRequested.get() || cancelEpoch.get() != epoch) {
+                    throw CancelledException()
+                }
             }
         }
         throw lastError ?: IllegalArgumentException("Нет источника аудио")
@@ -277,7 +324,9 @@ class AcousticFingerprintBridge(private val context: Context) :
             val bufferInfo = MediaCodec.BufferInfo()
 
             while (!outputDone) {
-                if (cancelEpoch.get() != epoch) throw CancelledException()
+                if (cancelRequested.get() || cancelEpoch.get() != epoch) {
+                    throw CancelledException()
+                }
 
                 if (!inputDone) {
                     val inputIndex = decoder.dequeueInputBuffer(MAX_DECODE_TIMEOUT_US)

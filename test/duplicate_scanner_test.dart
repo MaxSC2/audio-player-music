@@ -200,7 +200,8 @@ void main() {
     expect(second.hashedFiles, 0);
   });
 
-  test('unreadable file is reported and does not create a 100% group', () async {
+  test('unreadable file is reported and does not create a 100% group',
+      () async {
     final a = await _write('a.mp3', List<int>.filled(64, 3));
     final b = await _write('b.mp3', List<int>.filled(64, 3));
     final report = await scanDuplicateReport(
@@ -245,5 +246,109 @@ void main() {
     expect(report.exactGroups, isEmpty);
     expect(report.reviewGroups, hasLength(1));
     expect(report.reviewGroups.single.reason, contains('разный размер'));
+  });
+
+  test('quick prefilter skips full hashing when samples differ', () async {
+    final a = await _write('a.mp3', List<int>.filled(256, 1));
+    final b = await _write('b.mp3', List<int>.filled(256, 2));
+    var fullCalls = 0;
+    var quickCalls = 0;
+    final report = await scanDuplicateReport(
+      tracks: [_track(a.path), _track(b.path)],
+      hasher: (track) async {
+        fullCalls++;
+        return _fileHasher(track);
+      },
+      quickHasher: (track) async {
+        quickCalls++;
+        return track.data ?? '';
+      },
+      cache: MediaHashCache.inMemory(),
+    );
+
+    expect(report, isNotNull);
+    expect(report!.exactGroups, isEmpty);
+    expect(report.reviewGroups, hasLength(1));
+    expect(report.prefilteredFiles, 2);
+    expect(report.hashedFiles, 0);
+    expect(fullCalls, 0);
+    expect(quickCalls, 2);
+  });
+
+  test('quick prefilter hashes candidates with matching samples', () async {
+    final a = await _write('a.mp3', List<int>.filled(256, 1));
+    final b = await _write('b.mp3', List<int>.filled(256, 2));
+    var fullCalls = 0;
+    final report = await scanDuplicateReport(
+      tracks: [_track(a.path), _track(b.path)],
+      hasher: (track) async {
+        fullCalls++;
+        return _fileHasher(track);
+      },
+      // Искусственное совпадение: полный SHA-256 обязан различить файлы.
+      quickHasher: (_) async => 'same-sample',
+      cache: MediaHashCache.inMemory(),
+    );
+
+    expect(report, isNotNull);
+    expect(report!.exactGroups, isEmpty);
+    expect(report.hashedFiles, 2);
+    expect(report.prefilteredFiles, 0);
+    expect(fullCalls, 2);
+  });
+
+  test('quick prefilter keeps exact copies after full hash', () async {
+    final a = await _write('a.mp3', List<int>.filled(256, 7));
+    final b = await _write('b.mp3', List<int>.filled(256, 7));
+    final report = await scanDuplicateReport(
+      tracks: [_track(a.path), _track(b.path)],
+      hasher: _fileHasher,
+      quickHasher: (_) async => 'same-sample',
+      cache: MediaHashCache.inMemory(),
+    );
+
+    expect(report, isNotNull);
+    expect(report!.exactGroups, hasLength(1));
+    expect(report.hashedFiles, 2);
+  });
+
+  test('unreadable quick sample forces full hash for the whole size', () async {
+    final a = await _write('a.mp3', List<int>.filled(256, 1));
+    final b = await _write('b.mp3', List<int>.filled(256, 2));
+    var fullCalls = 0;
+    final report = await scanDuplicateReport(
+      tracks: [
+        _track(a.path, title: 'A'),
+        _track(b.path, title: 'B'),
+      ],
+      hasher: (track) async {
+        fullCalls++;
+        return _fileHasher(track);
+      },
+      quickHasher: (track) async => track.title == 'A' ? null : 'sample',
+      cache: MediaHashCache.inMemory(),
+    );
+
+    expect(report, isNotNull);
+    expect(fullCalls, 2);
+    expect(report!.hashedFiles, 2);
+    expect(report.prefilteredFiles, 0);
+  });
+
+  test('quick phase progress is reported before full hashing', () async {
+    final a = await _write('a.mp3', List<int>.filled(256, 1));
+    final b = await _write('b.mp3', List<int>.filled(256, 2));
+    final phases = <bool>[];
+    final report = await scanDuplicateReport(
+      tracks: [_track(a.path), _track(b.path)],
+      hasher: _fileHasher,
+      quickHasher: (_) async => 'same-sample',
+      cache: MediaHashCache.inMemory(),
+      onProgress: (progress) => phases.add(progress.isQuickPhase),
+    );
+
+    expect(report, isNotNull);
+    expect(phases.first, isTrue);
+    expect(phases.last, isFalse);
   });
 }

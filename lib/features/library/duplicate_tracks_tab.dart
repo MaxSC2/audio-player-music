@@ -70,6 +70,16 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   int? _acousticEpoch;
   bool? _acousticAvailable;
   DateTime? _acousticStartedAt;
+  bool _acousticBackground = false;
+  DateTime _lastAcousticNotificationAt = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime? _acousticRateAt;
+  int _acousticRateChecked = 0;
+  Duration? _acousticEta;
+  DateTime? _scanRateAt;
+  int _scanRateChecked = 0;
+  DuplicateScanPhase? _scanRatePhase;
+  Duration? _scanEta;
+  late final void Function() _nativeCancelCallback = _handleNativeCancel;
 
   @override
   bool get wantKeepAlive => true;
@@ -81,7 +91,14 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   @override
   void initState() {
     super.initState();
+    AcousticFingerprintService.onCancelRequested = _nativeCancelCallback;
     unawaited(_checkAcousticAvailability());
+  }
+
+  void _handleNativeCancel() {
+    if (!mounted || !_acousticScanning) return;
+    setState(() => _acousticCancelling = true);
+    _acousticCancelRequested = true;
   }
 
   Future<void> _checkAcousticAvailability() async {
@@ -95,7 +112,14 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     _scanGeneration++;
     _acousticGeneration++;
     _acousticCancelRequested = true;
+    if (identical(
+      AcousticFingerprintService.onCancelRequested,
+      _nativeCancelCallback,
+    )) {
+      AcousticFingerprintService.onCancelRequested = null;
+    }
     unawaited(_acousticService.cancel());
+    unawaited(_acousticService.stopForegroundScan());
     super.dispose();
   }
 
@@ -114,8 +138,10 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       _acousticCancelRequested = true;
       _acousticStartedAt = null;
       _acousticEpoch = null;
+      _acousticBackground = false;
       _acousticGeneration++;
       unawaited(_acousticService.cancel());
+      unawaited(_acousticService.stopForegroundScan());
     }
 
     if (dataEpoch != _reportEpoch) {
@@ -248,6 +274,10 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       _scanning = true;
       _progress = const DuplicateScanProgress(checked: 0, total: 0);
       _scheduledEpoch = epoch;
+      _scanRateAt = null;
+      _scanRateChecked = 0;
+      _scanRatePhase = null;
+      _scanEta = null;
     });
     try {
       final cache = _cache ??= await MediaHashCache.open();
@@ -257,11 +287,15 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       final result = await scanDuplicateReport(
         tracks: tracks,
         hasher: _hashService.hashTrack,
+        quickHasher: _hashService.quickSignature,
         cache: cache,
         durationToleranceMs: player.duplicateToleranceMs,
         onProgress: (progress) {
           if (!mounted || generation != _scanGeneration) return;
-          setState(() => _progress = progress);
+          setState(() {
+            _progress = progress;
+            _updateScanEta(progress);
+          });
         },
         isCancelled: () => !mounted || generation != _scanGeneration,
       );
@@ -302,6 +336,8 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       _scanning = false;
       _progress = null;
       _scheduledEpoch = null;
+      _scanEta = null;
+      _scanRateAt = null;
     });
   }
 
@@ -469,7 +505,8 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
               report.totalCandidates == 0
                   ? 'Файлов одинакового размера нет — побайтовых копий быть не может.'
                   : 'Проверено $checked из ${report.totalCandidates} файлов '
-                      '· прочитано ${report.hashedFiles}'
+                      '· прочитано полностью ${report.hashedFiles}'
+                      '${report.prefilteredFiles > 0 ? ' · отсеяно быстрой проверкой ${report.prefilteredFiles}' : ''}'
                       '${report.cacheHits > 0 ? ' · из кэша ${report.cacheHits}' : ''}'
                       '${report.failedHashes > 0 ? ' · ошибок ${report.failedHashes}' : ''}',
               style: TextStyle(
@@ -501,6 +538,17 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     final progress = _progress;
     final fraction = progress?.fraction;
     final total = progress?.total ?? 0;
+    final quick = progress?.isQuickPhase ?? false;
+    final eta = _scanEta;
+    final etaText = eta == null || eta.inSeconds < 5
+        ? null
+        : eta.inMinutes < 1
+            ? 'меньше минуты'
+            : '~${eta.inMinutes} мин';
+    final details = <String>[
+      if ((progress?.fromCache ?? 0) > 0) 'из кэша ${progress!.fromCache}',
+      if (etaText != null) 'осталось $etaText',
+    ];
     return Expanded(
       child: Center(
         child: Padding(
@@ -514,11 +562,27 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
               Text(
                 total == 0
                     ? 'Ищем файлы одинакового размера…'
-                    : 'Проверяем SHA-256: ${progress?.checked ?? 0} из $total',
+                    : quick
+                        ? 'Быстрая проверка: ${progress?.checked ?? 0} из $total'
+                        : 'Проверяем SHA-256: ${progress?.checked ?? 0} из $total',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: AppTheme.textPrimary,
                   fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                quick
+                    ? 'Читаем начало, середину и конец файлов. Полный SHA-256 '
+                        'понадобится только для совпавших кандидатов.'
+                    : 'Быстрая проверка уже отсеяла заведомо разные файлы. '
+                        'Полностью читаем только оставшихся кандидатов.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 12,
+                  height: 1.35,
                 ),
               ),
               const SizedBox(height: 14),
@@ -538,6 +602,14 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                ),
+              ],
+              if (details.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  details.join(' · '),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
                 ),
               ],
               const SizedBox(height: 8),
@@ -587,7 +659,21 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
         total: tracks.length,
       );
       _acousticStartedAt = DateTime.now();
+      _acousticBackground = false;
+      _lastAcousticNotificationAt = DateTime.fromMillisecondsSinceEpoch(0);
+      _acousticRateAt = null;
+      _acousticRateChecked = 0;
+      _acousticEta = null;
     });
+
+    final background = await _acousticService.startForegroundScan(
+      tracks.length,
+    );
+    if (!mounted || generation != _acousticGeneration) {
+      unawaited(_acousticService.stopForegroundScan());
+      return;
+    }
+    setState(() => _acousticBackground = background);
 
     try {
       final cache = _acousticCache ??= await AcousticFingerprintCache.open();
@@ -607,7 +693,11 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
         cache: cache,
         onProgress: (progress) {
           if (!mounted || generation != _acousticGeneration) return;
-          setState(() => _acousticProgress = progress);
+          setState(() {
+            _acousticProgress = progress;
+            _updateAcousticEta(progress);
+          });
+          _pushAcousticNotification(progress);
         },
         isCancelled: () =>
             !mounted ||
@@ -636,7 +726,82 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
         icon: Icons.error_outline_rounded,
         accent: AppTheme.accentPink,
       );
+    } finally {
+      await _acousticService.stopForegroundScan();
+      if (mounted && generation == _acousticGeneration) {
+        setState(() => _acousticBackground = false);
+      }
     }
+  }
+
+  void _updateAcousticEta(AcousticScanProgress progress) {
+    final now = DateTime.now();
+    if (_acousticRateAt == null || progress.checked < _acousticRateChecked) {
+      _acousticRateAt = now;
+      _acousticRateChecked = progress.checked;
+      _acousticEta = null;
+      return;
+    }
+    if (progress.checked == _acousticRateChecked) return;
+    final elapsed = now.difference(_acousticRateAt!);
+    if (elapsed < const Duration(seconds: 3)) return;
+    final processed = progress.checked - _acousticRateChecked;
+    if (processed <= 0) return;
+    final remaining = progress.total - progress.checked;
+    if (remaining <= 0) {
+      _acousticEta = Duration.zero;
+      return;
+    }
+    final perItem = elapsed.inMilliseconds / processed;
+    _acousticEta = Duration(milliseconds: (perItem * remaining).round());
+    _acousticRateAt = now;
+    _acousticRateChecked = progress.checked;
+  }
+
+  void _updateScanEta(DuplicateScanProgress progress) {
+    final now = DateTime.now();
+    if (_scanRatePhase != progress.phase ||
+        _scanRateAt == null ||
+        progress.checked < _scanRateChecked) {
+      _scanRatePhase = progress.phase;
+      _scanRateAt = now;
+      _scanRateChecked = progress.checked;
+      _scanEta = null;
+      return;
+    }
+    if (progress.checked == _scanRateChecked) return;
+    final elapsed = now.difference(_scanRateAt!);
+    if (elapsed < const Duration(seconds: 2)) return;
+    final processed = progress.checked - _scanRateChecked;
+    if (processed <= 0) return;
+    final remaining = progress.total - progress.checked;
+    if (remaining <= 0) {
+      _scanEta = Duration.zero;
+      return;
+    }
+    final perItem = elapsed.inMilliseconds / processed;
+    _scanEta = Duration(milliseconds: (perItem * remaining).round());
+    _scanRateAt = now;
+    _scanRateChecked = progress.checked;
+  }
+
+  void _pushAcousticNotification(AcousticScanProgress progress) {
+    if (!_acousticBackground) return;
+    final now = DateTime.now();
+    final done = progress.total > 0 && progress.checked >= progress.total;
+    if (!done &&
+        now.difference(_lastAcousticNotificationAt) <
+            const Duration(seconds: 1)) {
+      return;
+    }
+    _lastAcousticNotificationAt = now;
+    unawaited(
+      _acousticService.updateForegroundScan(
+        checked: progress.checked,
+        total: progress.total,
+        title: progress.currentTitle,
+      ),
+    );
   }
 
   void _cancelAcousticScan() {
@@ -717,8 +882,14 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
           _acousticPoint(
             Icons.timer_outlined,
             'На каждом треке считается отпечаток до 90 секунд. '
-            'Первый скан 1000 треков обычно занимает 10–30 минут; '
+            '1000 треков — обычно 10–30 минут, 6000 — примерно 1–3 часа; '
             'лучше запускать на зарядке.',
+          ),
+          _acousticPoint(
+            Icons.notifications_active_outlined,
+            'Скан идёт в foreground-режиме: можно свернуть приложение '
+            'или погасить экран, в уведомлении будет прогресс. '
+            'Не закрывайте приложение свайпом из недавних.',
           ),
           _acousticPoint(
             Icons.bolt_rounded,
@@ -821,10 +992,17 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     final elapsed = _acousticStartedAt == null
         ? null
         : DateTime.now().difference(_acousticStartedAt!);
+    final eta = _acousticEta;
+    final etaText = eta == null || eta.inSeconds < 5
+        ? null
+        : eta.inMinutes < 1
+            ? 'меньше минуты'
+            : '~${eta.inMinutes} мин';
     final details = <String>[
       if ((progress?.fromCache ?? 0) > 0) 'из кэша ${progress!.fromCache}',
       if ((progress?.failed ?? 0) > 0) 'ошибок ${progress!.failed}',
       if (elapsed != null) 'прошло ${_formatElapsed(elapsed)}',
+      if (etaText != null) 'осталось $etaText',
     ];
     return Expanded(
       child: Center(
@@ -849,12 +1027,18 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
               ),
               const SizedBox(height: 6),
               Text(
-                'Считаем отпечаток первых 90 секунд в 1–2 потока. '
-                'Не закрывайте приложение: Android может остановить скан '
-                'при нехватке памяти.',
+                _acousticBackground
+                    ? 'Скан идёт в фоне: можно свернуть приложение или '
+                        'погасить экран. Не закрывайте его свайпом. Если '
+                        'система агрессивно экономит батарею, разрешите '
+                        'NeonWave работу без ограничений.'
+                    : 'Фоновый режим не включился: держите приложение '
+                        'открытым, иначе Android может заморозить скан.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: AppTheme.textSecondary,
+                  color: _acousticBackground
+                      ? AppTheme.textSecondary
+                      : AppTheme.accentAmber,
                   fontSize: 12,
                 ),
               ),
