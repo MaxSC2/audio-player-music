@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/format_bytes.dart';
+import '../../core/track_folders.dart';
 import '../../models/audio_track.dart';
 import '../../models/media_operation.dart';
 import '../../providers/player_provider.dart';
@@ -41,6 +42,7 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
   bool _running = false;
   bool _cancelling = false;
   bool _skipCurrent = true;
+  bool _folderView = false;
 
   @override
   void initState() {
@@ -100,6 +102,8 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
       0,
       (sum, track) => sum + (track.size ?? 0),
     );
+    final folders =
+        _folderView ? groupTracksByFolder(visible) : const <TrackFolder>[];
 
     if (_running) {
       return PopScope(
@@ -133,7 +137,8 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
             child: CustomScrollView(
               slivers: [
                 SliverToBoxAdapter(
-                  child: _buildControls(player, allTracks.length, visible.length),
+                  child:
+                      _buildControls(player, allTracks.length, visible.length),
                 ),
                 SliverToBoxAdapter(
                   child: _buildSelectionRow(player, visible),
@@ -146,6 +151,15 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
                         'Треки не найдены',
                         style: TextStyle(color: AppTheme.textSecondary),
                       ),
+                    ),
+                  )
+                else if (_folderView)
+                  SliverList(
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) {
+                        return _buildFolderRow(player, folders[index]);
+                      },
+                      childCount: folders.length,
                     ),
                   )
                 else
@@ -326,6 +340,40 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
                     ),
             ),
           ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<bool>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment<bool>(
+                  value: false,
+                  icon: Icon(Icons.view_list_rounded, size: 17),
+                  label: Text('Треки'),
+                ),
+                ButtonSegment<bool>(
+                  value: true,
+                  icon: Icon(Icons.folder_copy_rounded, size: 17),
+                  label: Text('Папки'),
+                ),
+              ],
+              selected: {_folderView},
+              onSelectionChanged: (value) {
+                setState(() => _folderView = value.first);
+              },
+            ),
+          ),
+          if (_folderView && _query.trim().isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              'В режиме поиска чекбокс папки выбирает только найденные треки.',
+              style: TextStyle(
+                color: AppTheme.accentAmber,
+                fontSize: 11,
+                height: 1.35,
+              ),
+            ),
+          ],
           const SizedBox(height: 6),
           Text(
             queryCountLabel(totalTracks, filteredTracks),
@@ -378,7 +426,11 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
     );
   }
 
-  Widget _buildTrackRow(PlayerProvider player, AudioTrack track) {
+  Widget _buildTrackRow(
+    PlayerProvider player,
+    AudioTrack track, {
+    bool showPath = true,
+  }) {
     final selected = _selectedIds.contains(track.id);
     final isCurrent = player.currentTrack?.id == track.id;
     final path = track.data?.trim();
@@ -417,11 +469,88 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
         [
           '${track.artist} · ${track.formattedDuration}'
               '${track.formattedSize.isNotEmpty ? ' · ${track.formattedSize}' : ''}',
-          if (path != null && path.isNotEmpty) path,
+          if (showPath && path != null && path.isNotEmpty) path,
         ].join('\n'),
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
+      ),
+    );
+  }
+
+  Widget _buildFolderRow(PlayerProvider player, TrackFolder folder) {
+    final currentId = player.currentTrack?.id;
+    final selectable = folder.tracks.where((track) {
+      return !(_skipCurrent && currentId == track.id);
+    }).toList(growable: false);
+    final selectedCount =
+        selectable.where((track) => _selectedIds.contains(track.id)).length;
+    final allSelected =
+        selectable.isNotEmpty && selectedCount == selectable.length;
+    final someSelected = selectedCount > 0;
+    final bytes =
+        folder.tracks.fold<int>(0, (sum, track) => sum + (track.size ?? 0));
+    final countLabel = _query.trim().isEmpty
+        ? _tracksLabel(folder.tracks.length)
+        : 'найдено ${folder.tracks.length}';
+    final details = <String>[
+      countLabel,
+      formatBytes(bytes),
+      if (selectedCount > 0) 'выбрано $selectedCount',
+    ];
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      color: AppTheme.surfaceLight,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: AppTheme.cardBorder),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        key: PageStorageKey<String>('organizer-folder-${folder.path}'),
+        tilePadding: const EdgeInsets.symmetric(horizontal: 8),
+        childrenPadding: const EdgeInsets.only(bottom: 6),
+        leading: Checkbox(
+          value: selectable.isEmpty
+              ? false
+              : allSelected
+                  ? true
+                  : someSelected
+                      ? null
+                      : false,
+          tristate: true,
+          activeColor: AppTheme.accent,
+          onChanged: selectable.isEmpty
+              ? null
+              : (_) => _toggleFolder(player, folder, !allSelected),
+        ),
+        title: Text(
+          folder.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: AppTheme.textPrimary,
+            fontWeight: FontWeight.w700,
+            fontSize: 14,
+          ),
+        ),
+        subtitle: Text(
+          [
+            details.join(' · '),
+            if (!folder.isUnknown) folder.path,
+          ].join('\n'),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: AppTheme.textMuted,
+            fontSize: 11,
+            height: 1.3,
+          ),
+        ),
+        children: [
+          for (final track in folder.tracks)
+            _buildTrackRow(player, track, showPath: false),
+        ],
       ),
     );
   }
@@ -454,9 +583,7 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
             FilledButton.icon(
               onPressed: () => _start(player, selected),
               icon: Icon(
-                move
-                    ? Icons.drive_file_move_rounded
-                    : Icons.copy_rounded,
+                move ? Icons.drive_file_move_rounded : Icons.copy_rounded,
                 size: 18,
               ),
               label: Text(move ? 'Перенести' : 'Копировать'),
@@ -553,6 +680,25 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
     });
   }
 
+  void _toggleFolder(
+    PlayerProvider player,
+    TrackFolder folder,
+    bool selected,
+  ) {
+    final currentId = player.currentTrack?.id;
+    final ids = <int>[
+      for (final track in folder.tracks)
+        if (!(_skipCurrent && currentId == track.id)) track.id,
+    ];
+    setState(() {
+      if (selected) {
+        _selectedIds.addAll(ids);
+      } else {
+        _selectedIds.removeAll(ids);
+      }
+    });
+  }
+
   void _selectAll(PlayerProvider player, List<AudioTrack> visible) {
     setState(() {
       for (final track in visible) {
@@ -611,8 +757,8 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
       (sum, track) => sum + (track.size ?? 0),
     );
     final current = player.currentTrack;
-    final includesCurrent = current != null &&
-        selected.any((track) => track.id == current.id);
+    final includesCurrent =
+        current != null && selected.any((track) => track.id == current.id);
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -809,6 +955,17 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
     return track.title;
   }
 
-  static String queryCountLabel(int total, int filtered) =>
-      filtered == total ? 'Всего треков: $total' : 'Найдено: $filtered из $total';
+  static String queryCountLabel(int total, int filtered) => filtered == total
+      ? 'Всего треков: $total'
+      : 'Найдено: $filtered из $total';
+
+  static String _tracksLabel(int count) {
+    final mod10 = count % 10;
+    final mod100 = count % 100;
+    if (mod10 == 1 && mod100 != 11) return '$count трек';
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+      return '$count трека';
+    }
+    return '$count треков';
+  }
 }

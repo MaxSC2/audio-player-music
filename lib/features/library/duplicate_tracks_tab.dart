@@ -26,7 +26,11 @@ import 'media_organizer_screen.dart';
 /// метаданные без совпадения байтов попадают в «Требуют проверки» и никогда
 /// не удаляются автоматически.
 class DuplicateTracksTab extends StatefulWidget {
-  const DuplicateTracksTab({super.key});
+  const DuplicateTracksTab({super.key, this.bottomInset = 0});
+
+  /// Высота плавающего мини-плеера и нижней навигации, чтобы последние
+  /// элементы и панель действий не прятались под ними.
+  final double bottomInset;
 
   @override
   State<DuplicateTracksTab> createState() => _DuplicateTracksTabState();
@@ -54,6 +58,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   bool _moving = false;
   bool _refreshing = false;
   _DuplicateMode _mode = _DuplicateMode.exact;
+  _DuplicateMode _returnMode = _DuplicateMode.exact;
 
   AcousticFingerprintCache? _acousticCache;
   AcousticScanReport? _acousticReport;
@@ -70,6 +75,8 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   bool get wantKeepAlive => true;
 
   bool get _busy => _deleting || _moving || _acousticScanning;
+
+  double get _listBottomPadding => 18 + widget.bottomInset;
 
   @override
   void initState() {
@@ -173,7 +180,10 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
         else
           Expanded(child: _buildGroups(report)),
         if (_selectedIds.isNotEmpty && !_scanning && !_acousticScanning)
-          _buildSelectionBar(player),
+          Padding(
+            padding: EdgeInsets.only(bottom: widget.bottomInset),
+            child: _buildSelectionBar(player),
+          ),
       ],
     );
   }
@@ -184,6 +194,21 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     final report = _acousticReport;
     if (report == null) return 'сравнение самого звука, а не тегов';
     return '${report.groups.length} групп · ${report.fileCount} файлов';
+  }
+
+  void _selectMode(_DuplicateMode mode) {
+    if (_mode == mode) return;
+    setState(() {
+      if (_mode != _DuplicateMode.acoustic && mode == _DuplicateMode.acoustic) {
+        _returnMode = _mode;
+      }
+      _mode = mode;
+      _selectedIds.clear();
+    });
+  }
+
+  void _leaveAcousticMode() {
+    _selectMode(_returnMode);
   }
 
   String _toleranceLabel(int milliseconds) {
@@ -250,10 +275,12 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
         _reportEpoch = epoch;
         _scanning = false;
         _progress = null;
-        if (result.exactGroups.isNotEmpty) {
-          _mode = _DuplicateMode.exact;
-        } else if (result.reviewGroups.isNotEmpty) {
-          _mode = _DuplicateMode.review;
+        if (_mode != _DuplicateMode.acoustic) {
+          if (result.exactGroups.isNotEmpty) {
+            _mode = _DuplicateMode.exact;
+          } else if (result.reviewGroups.isNotEmpty) {
+            _mode = _DuplicateMode.review;
+          }
         }
       });
     } catch (e) {
@@ -287,6 +314,16 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     final exact = report?.exactGroups ?? const <ExactDuplicateGroup>[];
     final review = report?.reviewGroups ?? const <ReviewDuplicateGroup>[];
     final checked = report?.checkedFiles ?? 0;
+    final acousticMode = _mode == _DuplicateMode.acoustic;
+    final title = acousticMode
+        ? (_acousticReport == null
+            ? 'Похоже по звуку'
+            : '${_acousticReport!.groups.length} групп · '
+                '${_acousticReport!.fileCount} файлов')
+        : report == null
+            ? 'Дубликаты'
+            : '${exact.length + review.length} групп · '
+                '${report.exactFileCount + report.reviewFileCount} файлов';
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
       child: Column(
@@ -294,14 +331,18 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
         children: [
           Row(
             children: [
-              Icon(Icons.content_copy_rounded, color: AppTheme.accent),
-              const SizedBox(width: 10),
+              if (acousticMode)
+                IconButton(
+                  tooltip: 'Назад к дублям',
+                  onPressed: _leaveAcousticMode,
+                  icon: Icon(Icons.arrow_back_rounded, color: AppTheme.accent),
+                )
+              else
+                Icon(Icons.content_copy_rounded, color: AppTheme.accent),
+              SizedBox(width: acousticMode ? 2 : 10),
               Expanded(
                 child: Text(
-                  report == null
-                      ? 'Дубликаты'
-                      : '${exact.length + review.length} групп · '
-                          '${report.exactFileCount + report.reviewFileCount} файлов',
+                  title,
                   style: TextStyle(
                     color: AppTheme.textPrimary,
                     fontWeight: FontWeight.w700,
@@ -382,45 +423,47 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
               height: 1.35,
             ),
           ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _CategoryCard(
+                  title: '100% совпадения',
+                  subtitle: report == null
+                      ? (_scanning ? 'идёт проверка…' : 'не проверялись')
+                      : exact.isEmpty
+                          ? 'не найдены'
+                          : '${exact.length} групп · '
+                              '${report.exactFileCount} файлов',
+                  trailing: report == null
+                      ? 'SHA-256'
+                      : formatBytes(report.exactWastedBytes),
+                  icon: Icons.verified_rounded,
+                  accent: AppTheme.accentCyan,
+                  selected: _mode == _DuplicateMode.exact,
+                  onTap: () => _selectMode(_DuplicateMode.exact),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _CategoryCard(
+                  title: 'Требуют проверки',
+                  subtitle: report == null
+                      ? (_scanning ? 'идёт проверка…' : 'не проверялись')
+                      : review.isEmpty
+                          ? 'не найдены'
+                          : '${review.length} групп · '
+                              '${report.reviewFileCount} файлов',
+                  trailing: 'метаданные',
+                  icon: Icons.help_outline_rounded,
+                  accent: AppTheme.accentAmber,
+                  selected: _mode == _DuplicateMode.review,
+                  onTap: () => _selectMode(_DuplicateMode.review),
+                ),
+              ),
+            ],
+          ),
           if (report != null) ...[
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: _CategoryCard(
-                    title: '100% совпадения',
-                    subtitle: exact.isEmpty
-                        ? 'не найдены'
-                        : '${exact.length} групп · ${report.exactFileCount} файлов',
-                    trailing: formatBytes(report.exactWastedBytes),
-                    icon: Icons.verified_rounded,
-                    accent: AppTheme.accentCyan,
-                    selected: _mode == _DuplicateMode.exact,
-                    onTap: () => setState(() {
-                      _mode = _DuplicateMode.exact;
-                      _selectedIds.clear();
-                    }),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _CategoryCard(
-                    title: 'Требуют проверки',
-                    subtitle: review.isEmpty
-                        ? 'не найдены'
-                        : '${review.length} групп · ${report.reviewFileCount} файлов',
-                    trailing: 'метаданные',
-                    icon: Icons.help_outline_rounded,
-                    accent: AppTheme.accentAmber,
-                    selected: _mode == _DuplicateMode.review,
-                    onTap: () => setState(() {
-                      _mode = _DuplicateMode.review;
-                      _selectedIds.clear();
-                    }),
-                  ),
-                ),
-              ],
-            ),
             const SizedBox(height: 8),
             Text(
               report.totalCandidates == 0
@@ -447,10 +490,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
             icon: Icons.graphic_eq_rounded,
             accent: AppTheme.accent,
             selected: _mode == _DuplicateMode.acoustic,
-            onTap: () => setState(() {
-              _mode = _DuplicateMode.acoustic;
-              _selectedIds.clear();
-            }),
+            onTap: () => _selectMode(_DuplicateMode.acoustic),
           ),
         ],
       ),
@@ -643,7 +683,12 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     final blockedBySha = _scanning;
     return Expanded(
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          18,
+          16,
+          28 + widget.bottomInset,
+        ),
         children: [
           Icon(Icons.graphic_eq_rounded, size: 46, color: AppTheme.accent),
           const SizedBox(height: 12),
@@ -867,7 +912,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       );
     }
     return ListView.builder(
-      padding: const EdgeInsets.only(top: 6, bottom: 18),
+      padding: EdgeInsets.only(top: 6, bottom: _listBottomPadding),
       itemCount: report.groups.length + 1,
       itemBuilder: (context, index) {
         if (index == 0) return _buildAcousticSummary(player, report);
@@ -1021,7 +1066,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
 
     final count = _mode == _DuplicateMode.exact ? exact.length : review.length;
     return ListView.builder(
-      padding: const EdgeInsets.only(top: 6, bottom: 18),
+      padding: EdgeInsets.only(top: 6, bottom: _listBottomPadding),
       itemCount: count,
       itemBuilder: (context, index) {
         if (_mode == _DuplicateMode.exact) {

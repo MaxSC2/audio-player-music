@@ -302,7 +302,7 @@ class _LibraryTabsState extends State<LibraryTabs>
                     _buildHistoryList(player, style, swAccent),
                     MusicDnaTab(neon: widget.neon),
                     CategoryTab(neon: widget.neon),
-                    const DuplicateTracksTab(),
+                    DuplicateTracksTab(bottomInset: widget.bottomInset),
                   ],
                 ),
         ),
