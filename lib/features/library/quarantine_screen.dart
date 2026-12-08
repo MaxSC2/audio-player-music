@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/format_bytes.dart';
+import '../../models/media_operation.dart';
 import '../../models/quarantine_entry.dart';
 import '../../providers/player_provider.dart';
 import '../../services/media_organizer_service.dart';
@@ -289,6 +290,20 @@ class _QuarantineScreenState extends State<QuarantineScreen> {
     if (!mounted) return;
 
     unawaited(player.refreshLibrary());
+    await player.recordMediaOperation(
+      MediaOperation.now(
+        kind: MediaOperationKind.restore,
+        requested: entries.length,
+        copied: report.copied.length,
+        skipped: report.skipped.length,
+        failed: report.failed.length,
+        bytes: entries.fold<int>(0, (sum, entry) => sum + entry.size),
+        destination: folder.display.isEmpty ? folder.name : folder.display,
+        error: report.ok ? null : (report.error ?? 'copy_failed'),
+        cancelled: report.cancelled,
+      ),
+    );
+    if (!mounted) return;
     await _showReport(report, entries.length, folder.display);
   }
 
@@ -361,6 +376,16 @@ class _QuarantineScreenState extends State<QuarantineScreen> {
       return;
     }
     await player.addQuarantineEntries(imported);
+    await player.recordMediaOperation(
+      MediaOperation.now(
+        kind: MediaOperationKind.importManifest,
+        requested: raw.length,
+        copied: imported.length,
+        skipped:
+            raw.length > imported.length ? raw.length - imported.length : 0,
+        destination: folderName,
+      ),
+    );
     if (!mounted) return;
     showNeonSnack(
       context,
@@ -394,7 +419,15 @@ class _QuarantineScreenState extends State<QuarantineScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    final removed = player.quarantineEntryCount;
     await player.clearQuarantineManifest();
+    await player.recordMediaOperation(
+      MediaOperation.now(
+        kind: MediaOperationKind.forgetManifest,
+        requested: removed,
+        deleted: removed,
+      ),
+    );
     if (!mounted) return;
     showNeonSnack(
       context,

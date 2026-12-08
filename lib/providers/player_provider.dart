@@ -19,6 +19,7 @@ import '../models/favorite_identity.dart';
 import '../models/custom_playlist.dart';
 import '../models/genre_taxonomy.dart';
 import '../models/ignore_rule.dart';
+import '../models/media_operation.dart';
 import '../models/quarantine_entry.dart';
 import '../models/queue_snapshot.dart';
 import '../models/recommendation_types.dart';
@@ -204,6 +205,7 @@ class PlayerProvider extends ChangeNotifier {
   OrganizerLedger _organizerLedger = OrganizerLedger();
   List<PendingMoveEntry> _pendingMoves = <PendingMoveEntry>[];
   List<QuarantineEntry> _quarantineEntries = <QuarantineEntry>[];
+  List<MediaOperation> _mediaOperations = <MediaOperation>[];
   int _duplicateToleranceMs = 2000;
   String? _autoOrganizerNotice;
   int _autoOrganizerNoticeId = 0;
@@ -879,6 +881,67 @@ class PlayerProvider extends ChangeNotifier {
       List<QuarantineEntry>.unmodifiable(_quarantineEntries);
   int get quarantineEntryCount => _quarantineEntries.length;
 
+  /// Единая история копирований, переносов, удалений и работы с карантином.
+  List<MediaOperation> get mediaOperations =>
+      List<MediaOperation>.unmodifiable(_mediaOperations);
+  int get mediaOperationCount => _mediaOperations.length;
+
+  /// Добавляет запись в историю операций и сохраняет её между запусками.
+  Future<void> recordMediaOperation(MediaOperation operation) async {
+    _mediaOperations = <MediaOperation>[
+      operation,
+      ..._mediaOperations.where((item) => item.id != operation.id),
+    ].take(MediaOperation.maxEntries).toList(growable: false);
+    await _saveMediaOperations();
+    _notify('mediaOperations');
+  }
+
+  Future<void> clearMediaOperationHistory() async {
+    if (_mediaOperations.isEmpty) return;
+    _mediaOperations = <MediaOperation>[];
+    await _prefsStore.remove(MediaOperation.storageKey);
+    _notify('mediaOperations');
+  }
+
+  Future<void> _saveMediaOperations() {
+    return _prefsStore.setString(
+      MediaOperation.storageKey,
+      MediaOperation.encodeList(_mediaOperations),
+    );
+  }
+
+  Future<void> _logMediaOperation(
+    MediaOperationKind kind, {
+    bool automatic = false,
+    int requested = 0,
+    int copied = 0,
+    int skipped = 0,
+    int failed = 0,
+    int deleted = 0,
+    int pending = 0,
+    int bytes = 0,
+    String? destination,
+    String? error,
+    bool cancelled = false,
+  }) {
+    return recordMediaOperation(
+      MediaOperation.now(
+        kind: kind,
+        automatic: automatic,
+        requested: requested,
+        copied: copied,
+        skipped: skipped,
+        failed: failed,
+        deleted: deleted,
+        pending: pending,
+        bytes: bytes,
+        destination: destination,
+        error: error,
+        cancelled: cancelled,
+      ),
+    );
+  }
+
   /// Допуск длительности для «похожих» записей. 0 — только точное совпадение
   /// длительности; 100% дубликаты от него не зависят.
   int get duplicateToleranceMs => _duplicateToleranceMs;
@@ -1050,10 +1113,14 @@ class PlayerProvider extends ChangeNotifier {
             .whereType<AudioTrack>()
             .toList(growable: false);
         if (handledTracks.isNotEmpty) {
-          deleted = (await deleteTracksDetailed(handledTracks)).length;
+          deleted = (await deleteTracksDetailed(
+            handledTracks,
+            record: false,
+          ))
+              .length;
         }
       }
-      return AutoOrganizerRun(
+      final summary = AutoOrganizerRun(
         requested: list.length,
         copied: report.copied.length,
         skipped: report.skipped.length,
@@ -1063,6 +1130,20 @@ class PlayerProvider extends ChangeNotifier {
         cancelled: report.cancelled,
         error: report.ok ? null : (report.error ?? 'copy_failed'),
       );
+      await _logMediaOperation(
+        MediaOperationKind.quarantine,
+        requested: list.length,
+        copied: report.copied.length,
+        skipped: report.skipped.length,
+        failed: report.failed.length,
+        deleted: deleted,
+        pending: handledItems.length - deleted,
+        bytes: list.fold<int>(0, (sum, track) => sum + (track.size ?? 0)),
+        destination: _quarantineDestinationName,
+        error: summary.error,
+        cancelled: report.cancelled,
+      );
+      return summary;
     } finally {
       _manualOrganizerRunning = false;
     }
@@ -1409,7 +1490,10 @@ class PlayerProvider extends ChangeNotifier {
           .where((track) => track.id != current?.id)
           .toList(growable: false);
       if (pendingTracks.isNotEmpty) {
-        final deletedIds = await deleteTracksDetailed(pendingTracks);
+        final deletedIds = await deleteTracksDetailed(
+          pendingTracks,
+          record: false,
+        );
         await _removePendingMoves(deletedIds);
         final left = _pendingMoves.length;
         if (left > 0) _autoMovePaused = true;
@@ -1417,6 +1501,19 @@ class PlayerProvider extends ChangeNotifier {
           requested: pendingTracks.length,
           deleted: deletedIds.length,
           pending: left,
+        );
+        await _logMediaOperation(
+          MediaOperationKind.autoMove,
+          automatic: !manual,
+          requested: pendingTracks.length,
+          deleted: deletedIds.length,
+          pending: left,
+          bytes: pendingTracks.fold<int>(
+            0,
+            (sum, track) => sum + (track.size ?? 0),
+          ),
+          destination: _organizerDestinationName,
+          cancelled: deletedIds.isEmpty && left > 0,
         );
         _autoOrganizer = _autoOrganizer.copyWith(
           lastRunAt: DateTime.now().millisecondsSinceEpoch,
@@ -1505,7 +1602,10 @@ class PlayerProvider extends ChangeNotifier {
             WidgetsBinding.instance.lifecycleState ==
                 AppLifecycleState.resumed;
         if (canRequestDeletion) {
-          final deletedIds = await deleteTracksDetailed(handledTracks);
+          final deletedIds = await deleteTracksDetailed(
+            handledTracks,
+            record: false,
+          );
           await _removePendingMoves(deletedIds);
           deleted = deletedIds.length;
           pending = _pendingMoves.length;
@@ -1529,6 +1629,22 @@ class PlayerProvider extends ChangeNotifier {
         cancelled: report.cancelled,
         error: report.ok ? null : (report.error ?? 'copy_failed'),
       );
+      await _logMediaOperation(
+        settings.mode == AutoOrganizerMode.move
+            ? MediaOperationKind.autoMove
+            : MediaOperationKind.autoCopy,
+        automatic: !manual,
+        requested: candidates.length,
+        copied: report.copied.length,
+        skipped: report.skipped.length,
+        failed: report.failed.length,
+        deleted: deleted,
+        pending: pending,
+        bytes: candidates.fold<int>(0, (sum, track) => sum + (track.size ?? 0)),
+        destination: _organizerDestinationName,
+        error: summary.error,
+        cancelled: report.cancelled,
+      );
       _autoOrganizer = _autoOrganizer.copyWith(
         lastRunAt: DateTime.now().millisecondsSinceEpoch,
         lastResult: summary.describe(),
@@ -1545,6 +1661,16 @@ class PlayerProvider extends ChangeNotifier {
         error: 'copy_failed',
       );
       outcome = summary;
+      await _logMediaOperation(
+        settings.mode == AutoOrganizerMode.move
+            ? MediaOperationKind.autoMove
+            : MediaOperationKind.autoCopy,
+        automatic: !manual,
+        requested: candidates.length,
+        bytes: candidates.fold<int>(0, (sum, track) => sum + (track.size ?? 0)),
+        destination: _organizerDestinationName,
+        error: summary.error,
+      );
       _autoOrganizer = _autoOrganizer.copyWith(
         lastRunAt: DateTime.now().millisecondsSinceEpoch,
         lastResult: summary.describe(),
@@ -1595,20 +1721,30 @@ class PlayerProvider extends ChangeNotifier {
     'neonwave/deletion',
   );
 
-  Future<bool> deleteTrack(AudioTrack track) async {
-    return await deleteTracks([track]) == 1;
+  Future<bool> deleteTrack(AudioTrack track, {bool record = true}) async {
+    return await deleteTracks([track], record: record) == 1;
   }
 
   /// Delete a selected batch with one Android system confirmation when the
   /// platform provides MediaStore.createDeleteRequest.
-  Future<int> deleteTracks(Iterable<AudioTrack> tracks) async {
-    return (await deleteTracksDetailed(tracks)).length;
+  Future<int> deleteTracks(
+    Iterable<AudioTrack> tracks, {
+    bool record = true,
+  }) async {
+    return (await deleteTracksDetailed(tracks, record: record)).length;
   }
 
   /// Как [deleteTracks], но возвращает ID реально удалённых файлов.
   /// Нужен авто-переносу, чтобы повторять подтверждение только для тех
   /// источников, которые пользователь оставил.
-  Future<Set<int>> deleteTracksDetailed(Iterable<AudioTrack> tracks) async {
+  ///
+  /// [record] = false используется составными операциями (перенос в папку или
+  /// карантин): они пишут в историю одну запись с полным результатом, а не
+  /// отдельное удаление.
+  Future<Set<int>> deleteTracksDetailed(
+    Iterable<AudioTrack> tracks, {
+    bool record = true,
+  }) async {
     final requested = <int, AudioTrack>{
       for (final track in tracks) track.id: track,
     };
@@ -1626,11 +1762,21 @@ class PlayerProvider extends ChangeNotifier {
           ) ??
           const <int>[];
       final deleted = <int>{};
+      var deletedBytes = 0;
       for (final id in deletedIds.toSet()) {
         final track = requested[id];
         if (track == null) continue;
         await _removeDeletedTrackFromLibrary(track);
         deleted.add(id);
+        deletedBytes += track.size ?? 0;
+      }
+      if (record && deleted.isNotEmpty) {
+        await _logMediaOperation(
+          MediaOperationKind.delete,
+          requested: requested.length,
+          deleted: deleted.length,
+          bytes: deletedBytes,
+        );
       }
       return deleted;
     } catch (_) {
@@ -2347,6 +2493,9 @@ class PlayerProvider extends ChangeNotifier {
     }
     _quarantineEntries = QuarantineEntry.decodeList(
       prefs.get(QuarantineEntry.storageKey),
+    );
+    _mediaOperations = MediaOperation.decodeList(
+      prefs.get(MediaOperation.storageKey),
     );
     _resumePlayback = _readBool(prefs, 'resume_playback', false);
     _notifCustomActions = _readBool(prefs, 'notif_custom_actions', true);

@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/format_bytes.dart';
 import '../../models/audio_track.dart';
+import '../../models/media_operation.dart';
 import '../../providers/player_provider.dart';
 import '../../services/media_organizer_service.dart';
 import '../../ui/theme.dart';
@@ -682,7 +683,7 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
           .whereType<AudioTrack>()
           .toList(growable: false);
       if (handledTracks.isNotEmpty) {
-        deleted = await player.deleteTracks(handledTracks);
+        deleted = await player.deleteTracks(handledTracks, record: false);
       }
       if (!mounted) return;
     }
@@ -701,6 +702,22 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
       if (!mounted) return;
       unawaited(player.refreshLibrary());
     });
+
+    await player.recordMediaOperation(
+      MediaOperation.now(
+        kind: move ? MediaOperationKind.move : MediaOperationKind.copy,
+        requested: selected.length,
+        copied: report.copied.length,
+        skipped: report.skipped.length,
+        failed: report.failed.length,
+        deleted: deleted,
+        bytes: bytes,
+        destination: player.organizerDestinationName,
+        error: report.ok ? null : (report.error ?? 'copy_failed'),
+        cancelled: report.cancelled,
+      ),
+    );
+    if (!mounted) return;
 
     await _showReport(
       report,

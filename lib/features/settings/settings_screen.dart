@@ -19,6 +19,7 @@ import '../library/ignore_rules_screen.dart';
 import '../library/media_organizer_screen.dart';
 import '../library/auto_organizer_screen.dart';
 import '../library/quarantine_screen.dart';
+import '../library/operation_history_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -559,6 +560,34 @@ class SettingsScreen extends StatelessWidget {
                 color: AppTheme.textMuted,
               ),
               onTap: () => AutoOrganizerScreen.open(context),
+            ),
+          ),
+
+          _SettingsCard(
+            child: ListTile(
+              leading: const _TileIcon(Icons.history_rounded),
+              title: Text(
+                'История операций',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                ),
+              ),
+              subtitle: Text(
+                player.mediaOperationCount == 0
+                    ? 'Копирования, переносы, удаления и карантин'
+                    : 'Записей: ${player.mediaOperationCount} · '
+                        'последние действия с медиатекой',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+              ),
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: AppTheme.textMuted,
+              ),
+              onTap: () => OperationHistoryScreen.open(context),
             ),
           ),
 
