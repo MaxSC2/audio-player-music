@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../models/audio_track.dart';
 import '../models/ignore_rule.dart';
 import '../providers/player_provider.dart';
+import '../services/external_links.dart';
 import '../ui/theme.dart';
 import 'neon_snack.dart';
 import 'playlist_picker_sheet.dart';
@@ -119,6 +120,34 @@ class TrackActionsSheet extends StatelessWidget {
     PlayerProvider player,
     bool isFav,
   ) {
+    if (track.isLive) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: AppTheme.surfaceLight,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppTheme.cardBorder),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.podcasts_rounded, color: AppTheme.accentCyan),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Это прямой эфир. Избранное и управление станцией — '
+                'в разделе «Онлайн-радио».',
+                style: TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 12,
+                  height: 1.35,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     // Мессенджер берём ДО закрытия шторки: после Navigator.pop контекст
     // шторки становится недействительным, и снекбар не показался бы.
     final messenger = ScaffoldMessenger.of(context);
@@ -206,6 +235,26 @@ class TrackActionsSheet extends StatelessWidget {
             );
           },
         ),
+        // Поиск только открывает YouTube во внешнем приложении/браузере:
+        // приложение не извлекает и не проигрывает аудио с YouTube.
+        if (!track.isLive)
+          _ActionTile(
+            icon: Icons.smart_display_rounded,
+            label: 'Найти на YouTube',
+            accent: const Color(0xFFFF4D4D),
+            onTap: () async {
+              Navigator.pop(context);
+              final opened = await ExternalLinks.openYouTubeSearch(track);
+              if (!opened) {
+                showNeonSnackOn(
+                  messenger,
+                  'Не удалось открыть YouTube — проверьте браузер',
+                  icon: Icons.smart_display_rounded,
+                  accent: AppTheme.accentAmber,
+                );
+              }
+            },
+          ),
         _ActionTile(
           icon: Icons.visibility_off_rounded,
           label: 'Не в плеер',

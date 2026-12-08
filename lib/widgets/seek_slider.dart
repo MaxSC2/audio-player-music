@@ -121,6 +121,46 @@ class _SeekSliderState extends State<SeekSlider> {
       fontSize: widget.timeFontSize,
     );
 
+    // У живого потока нет длительности и перемотки: вместо пустого слайдера
+    // показываем понятный LIVE-индикатор.
+    if (widget.player.isLiveStream) {
+      final live = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              color: activeColor,
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: activeColor.withValues(alpha: 0.5),
+                  blurRadius: 6,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            'LIVE · прямой эфир',
+            style: timeStyle.copyWith(
+              color: activeColor,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.3,
+            ),
+          ),
+        ],
+      );
+      if (widget.timesInRow) {
+        return SizedBox(height: 26, child: Center(child: live));
+      }
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Center(child: live),
+      );
+    }
+
     final slider = SliderTheme(
       data: SliderTheme.of(context).copyWith(
         trackHeight: widget.trackHeight,

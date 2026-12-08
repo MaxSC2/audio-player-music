@@ -11,6 +11,9 @@ class AudioTrack {
   final int? albumId;
   final bool isFavorite;
 
+  /// true для интернет-радио: бесконечный поток без перемотки и истории.
+  final bool isLive;
+
   AudioTrack({
     required this.id,
     required this.title,
@@ -23,6 +26,7 @@ class AudioTrack {
     this.data,
     this.albumId,
     this.isFavorite = false,
+    this.isLive = false,
   });
 
   String get formattedDuration => formatDuration(duration);
@@ -58,6 +62,7 @@ class AudioTrack {
     Object? data = _sentinel,
     Object? albumId = _sentinel,
     Object? isFavorite = _sentinel,
+    Object? isLive = _sentinel,
   }) {
     // B13: копия с возможностью явно сбросить nullable-поля в null —
     // передайте AudioTrack.unset вместо значения (обычный `null` = «не менять»).
@@ -69,12 +74,12 @@ class AudioTrack {
       uri: uri == _sentinel ? this.uri : uri! as String,
       duration: duration == _sentinel ? this.duration : duration! as int,
       size: size == _sentinel ? this.size : size as int?,
-      dateAdded:
-          dateAdded == _sentinel ? this.dateAdded : dateAdded as int?,
+      dateAdded: dateAdded == _sentinel ? this.dateAdded : dateAdded as int?,
       data: data == _sentinel ? this.data : data as String?,
       albumId: albumId == _sentinel ? this.albumId : albumId as int?,
       isFavorite:
           isFavorite == _sentinel ? this.isFavorite : isFavorite! as bool,
+      isLive: isLive == _sentinel ? this.isLive : isLive! as bool,
     );
   }
 

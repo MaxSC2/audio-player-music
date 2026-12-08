@@ -490,6 +490,10 @@ class PlayerProvider extends ChangeNotifier {
   String? _lastPlaybackError;
   DateTime? _lastPlaybackErrorAt;
   int _playbackErrorCount = 0;
+  Timer? _liveRetryTimer;
+  int _liveRetryAttempts = 0;
+  bool _liveRetryInProgress = false;
+  bool _livePlaybackWanted = false;
 
   AudioPlayer get player => _audioPlayer;
 
@@ -1692,6 +1696,15 @@ class PlayerProvider extends ChangeNotifier {
   DateTime? get lastPlaybackErrorAt => _lastPlaybackErrorAt;
   int get playbackErrorCount => _playbackErrorCount;
 
+  /// Текущий трек — бесконечный интернет-поток.
+  bool get isLiveStream => currentTrack?.isLive ?? false;
+
+  /// Идёт ожидание или попытка переподключения радио.
+  bool get isReconnecting =>
+      _liveRetryInProgress || (_liveRetryTimer?.isActive ?? false);
+
+  int get liveRetryAttempts => _liveRetryAttempts;
+
   List<String> get mediaDebugLog {
     try {
       return _audioHandler?.debugLog ?? const [];
@@ -2230,6 +2243,10 @@ class PlayerProvider extends ChangeNotifier {
       _audioPlayer.processingStateStream.listen((state) {
         if (state == ProcessingState.ready) {
           _applyEqualizerPreset(_equalizerPreset);
+          if (isLiveStream) {
+            _liveRetryAttempts = 0;
+            _liveRetryTimer?.cancel();
+          }
         }
         if (state == ProcessingState.completed) {
           _onTrackComplete();
@@ -2280,6 +2297,9 @@ class PlayerProvider extends ChangeNotifier {
         _lastPlaybackErrorAt = DateTime.now();
         _playbackErrorCount += 1;
         DebugLog.log('playback_error: $_lastPlaybackError');
+        if (isLiveStream && !_liveRetryInProgress) {
+          _scheduleLiveRetry();
+        }
         _notify('errorStream');
       }),
     );
@@ -2371,7 +2391,7 @@ class PlayerProvider extends ChangeNotifier {
         _lastHistoryTrackId = t.id;
         _repeatA = null;
         _repeatB = null;
-        _recordHistory(t);
+        if (!t.isLive) _recordHistory(t);
         _audioHandler?.setFavoriteState(isFavorite(t.id));
         // E3-часть 2: нативный автопереход (мимо playAt) — тоже применяем
         // баланс к новому треку, иначе поправка «залипнет» от прошлого.
@@ -2990,6 +3010,8 @@ class PlayerProvider extends ChangeNotifier {
   /// очереди (_persistQueueSnapshot), а тут — лишь три скалярных значения.
   void _maybePersistPosition() {
     if (!_resumePlayback) return;
+    // Не сохраняем позицию радио как «продолжить слушать».
+    if (isLiveStream) return;
     final now = DateTime.now();
     if (now.difference(_lastPersist).inSeconds < 5) return;
     _lastPersist = now;
@@ -3007,6 +3029,9 @@ class PlayerProvider extends ChangeNotifier {
   /// смене состава очереди (старт воспроизведения, пересборка, радио-догрузка).
   void _persistQueueSnapshot() {
     if (!_resumePlayback) return;
+    // Радио-поток не должен затирать сохранённую очередь локальной музыки:
+    // после перезапуска его отрицательный id всё равно не восстановить.
+    if (_playlist.isNotEmpty && _playlist.first.isLive) return;
     _prefsStore.setStringList(
       'last_playlist_ids',
       _playlist.map((t) => t.id.toString()).toList(),
@@ -3191,6 +3216,9 @@ class PlayerProvider extends ChangeNotifier {
       a.length == b.length && a.containsAll(b);
 
   void toggleFavorite(AudioTrack track) {
+    // У радио своё избранное в RadioScreen; отрицательный id потока не
+    // должен попадать в избранное локальной библиотеки.
+    if (track.isLive) return;
     final favorite = !isFavorite(track.id);
     final key = favoriteKeyForTrack(track);
     if (favorite) {
@@ -5026,18 +5054,71 @@ class PlayerProvider extends ChangeNotifier {
 
   int _urlCounter = 0;
 
-  Future<void> playUrl(String url, {String? title}) async {
+  Future<void> playUrl(
+    String url, {
+    String? title,
+    String? artist,
+    bool live = false,
+  }) async {
     final trimmed = url.trim();
     if (trimmed.isEmpty) return;
+    _liveRetryTimer?.cancel();
+    _livePlaybackWanted = live;
+    if (!_liveRetryInProgress) _liveRetryAttempts = 0;
     _urlCounter += 1;
     final track = AudioTrack(
       id: -(_urlCounter),
       title: (title == null || title.isEmpty) ? trimmed.split('/').last : title,
-      artist: 'Stream',
+      artist: (artist == null || artist.isEmpty)
+          ? (live ? 'Онлайн-радио' : 'Stream')
+          : artist,
       uri: trimmed,
       duration: 0,
+      isLive: live,
     );
     await playFromPlaylist([track], 0);
+  }
+
+  /// Переподключение живого потока после ошибки. До пяти попыток с
+  /// нарастающей паузой; после успешного `ready` счётчик сбрасывается.
+  void _scheduleLiveRetry() {
+    if (!isLiveStream || !_livePlaybackWanted || _liveRetryInProgress) return;
+    if (_liveRetryTimer?.isActive == true) return;
+    if (_liveRetryAttempts >= 5) {
+      _livePlaybackWanted = false;
+      _notify('liveRetryExhausted');
+      return;
+    }
+    _liveRetryTimer?.cancel();
+    final delays = <int>[2, 5, 10, 20, 30];
+    final attempt = _liveRetryAttempts.clamp(0, delays.length - 1);
+    _liveRetryAttempts += 1;
+    _liveRetryTimer = Timer(Duration(seconds: delays[attempt]), () {
+      unawaited(_retryLiveStream());
+    });
+    _notify('liveRetryScheduled');
+  }
+
+  Future<void> _retryLiveStream() async {
+    if (!isLiveStream || !_livePlaybackWanted || _liveRetryInProgress) return;
+    final track = currentTrack;
+    if (track == null) return;
+    _liveRetryInProgress = true;
+    var failed = false;
+    try {
+      await playUrl(
+        track.uri,
+        title: track.title,
+        artist: track.artist,
+        live: true,
+      );
+    } catch (e, st) {
+      DebugLog.log('radio retry failed', e, st);
+      failed = true;
+    } finally {
+      _liveRetryInProgress = false;
+    }
+    if (failed) _scheduleLiveRetry();
   }
 
   Future<void> playFromPlaylist(
@@ -5059,6 +5140,11 @@ class PlayerProvider extends ChangeNotifier {
     }
     _radioMode = radio;
     if (!radio) _radioUsedIds.clear();
+    if (!tracks[startIndex].isLive) {
+      _livePlaybackWanted = false;
+      _liveRetryTimer?.cancel();
+      _liveRetryAttempts = 0;
+    }
 
     // ФИКС (High): без try/finally любое исключение из _buildNativeSlice
     // (битый файл → setAudioSources бросает) оставляло _switchingSource=true
@@ -5072,8 +5158,10 @@ class PlayerProvider extends ChangeNotifier {
         // B1: новый состав очереди — порядок shuffle пересобираем.
         if (_shuffleMode) _rebuildShuffleOrder();
         _persistQueueSnapshot();
-        _prefsStore.setInt('last_index', startIndex);
-        _prefsStore.setInt('last_track_id', tracks[startIndex].id); // D1
+        if (!tracks[startIndex].isLive) {
+          _prefsStore.setInt('last_index', startIndex);
+          _prefsStore.setInt('last_track_id', tracks[startIndex].id); // D1
+        }
         // Только окно вокруг старта: маршалинг ~81 трека вместо тысяч.
         await _buildNativeSlice(startIndex, force: true);
         _syncAudioHandlerQueue(currentProviderIndex: startIndex);
@@ -5124,9 +5212,17 @@ class PlayerProvider extends ChangeNotifier {
     }
     _position = Duration.zero;
     positionTick.value = Duration.zero;
+    final isLive = _playlist[index].isLive;
     final knownMs = _playlist[index].duration;
-    if (knownMs > 0) {
-      _duration = Duration(milliseconds: knownMs);
+    if (isLive) {
+      // У потока нет длительности: иначе в UI останется время прошлого трека.
+      _duration = Duration.zero;
+    } else {
+      _liveRetryTimer?.cancel();
+      _liveRetryAttempts = 0;
+      if (knownMs > 0) {
+        _duration = Duration(milliseconds: knownMs);
+      }
     }
     await _audioPlayer.seek(Duration.zero, index: index - _nativeOffset);
     if (req != _playReqSeq) return;
@@ -5154,10 +5250,34 @@ class PlayerProvider extends ChangeNotifier {
   Future<void> togglePlay() async {
     if (currentTrack == null) return;
     if (_isPlaying) {
+      if (isLiveStream) {
+        // Пользователь поставил радио на паузу — переподключение не нужно.
+        _livePlaybackWanted = false;
+        _liveRetryTimer?.cancel();
+      }
       await _audioPlayer.pause();
     } else {
       _playbackStartedByUser = true;
       ++_sleepFadeSeq;
+      if (isLiveStream) {
+        _livePlaybackWanted = true;
+        _liveRetryAttempts = 0;
+        // После ошибки поток остаётся в idle: просто play() его не поднимет,
+        // поэтому пересоздаём источник. Обычная пауза продолжается с места.
+        if (_audioPlayer.processingState == ProcessingState.idle ||
+            _lastPlaybackError != null) {
+          final track = currentTrack!;
+          await playUrl(
+            track.uri,
+            title: track.title,
+            artist: track.artist,
+            live: true,
+          );
+          _isPlaying = _audioPlayer.playing;
+          _notify('togglePlay');
+          return;
+        }
+      }
       await _audioPlayer.play();
     }
     _isPlaying = _audioPlayer.playing;
@@ -5337,6 +5457,14 @@ class PlayerProvider extends ChangeNotifier {
         return;
       }
       _notify('sleepTrackCountdown');
+    }
+    // Живой поток не «закончился» — оборвалось соединение. Переподключаемся,
+    // а не переключаем очередь на следующий трек.
+    if (isLiveStream) {
+      _livePlaybackWanted = true;
+      _liveRetryAttempts = 0;
+      _scheduleLiveRetry();
+      return;
     }
     final finishId = _finishIgnoredTrackId;
     final finishTrack = currentTrack;

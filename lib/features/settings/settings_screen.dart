@@ -20,6 +20,8 @@ import '../library/media_organizer_screen.dart';
 import '../library/auto_organizer_screen.dart';
 import '../library/quarantine_screen.dart';
 import '../library/operation_history_screen.dart';
+import '../radio/radio_screen.dart';
+import '../../services/external_links.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -429,6 +431,37 @@ class SettingsScreen extends StatelessWidget {
           ),
 
           const _SectionHeader('Стриминг'),
+
+          // Online radio (HTTPS only)
+          _SettingsCard(
+            child: ListTile(
+              leading: const _TileIcon(Icons.radio_rounded),
+              title: Text(
+                'Онлайн-радио',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                ),
+              ),
+              subtitle: Text(
+                'Каталог станций и избранное · только HTTPS',
+                style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+              ),
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: AppTheme.textMuted,
+              ),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    settings: const RouteSettings(name: 'Radio'),
+                    builder: (_) => const RadioScreen(),
+                  ),
+                );
+              },
+            ),
+          ),
 
           // Play from URL
           _SettingsCard(
@@ -1244,90 +1277,101 @@ class SettingsScreen extends StatelessWidget {
   void _showUrlDialog(BuildContext context, PlayerProvider player) {
     final urlController = TextEditingController();
     final titleController = TextEditingController();
+    String? errorText;
 
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: AppTheme.surface,
-        title: Text(
-          'Воспроизвести по ссылке',
-          style: TextStyle(
-            color: AppTheme.textPrimary,
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: urlController,
-              autofocus: true,
-              keyboardType: TextInputType.url,
-              decoration: InputDecoration(
-                labelText: 'Ссылка на аудио (mp3/m4a/ogg...)',
-                labelStyle: TextStyle(color: AppTheme.textMuted),
-                hintText: 'https://...',
-                hintStyle: TextStyle(color: AppTheme.textMuted),
-                enabledBorder: UnderlineInputBorder(
-                  borderSide: BorderSide(color: AppTheme.cardBorder),
-                ),
-                focusedBorder: UnderlineInputBorder(
-                  borderSide: BorderSide(color: AppTheme.accent),
-                ),
-              ),
-              style: TextStyle(color: AppTheme.textPrimary),
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          backgroundColor: AppTheme.surface,
+          title: Text(
+            'Воспроизвести по ссылке',
+            style: TextStyle(
+              color: AppTheme.textPrimary,
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
             ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: titleController,
-              decoration: InputDecoration(
-                labelText: 'Название (необязательно)',
-                labelStyle: TextStyle(color: AppTheme.textMuted),
-                enabledBorder: UnderlineInputBorder(
-                  borderSide: BorderSide(color: AppTheme.cardBorder),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: urlController,
+                autofocus: true,
+                keyboardType: TextInputType.url,
+                decoration: InputDecoration(
+                  labelText: 'Ссылка на аудио (mp3/m4a/ogg...)',
+                  labelStyle: TextStyle(color: AppTheme.textMuted),
+                  hintText: 'https://...',
+                  hintStyle: TextStyle(color: AppTheme.textMuted),
+                  errorText: errorText,
+                  enabledBorder: UnderlineInputBorder(
+                    borderSide: BorderSide(color: AppTheme.cardBorder),
+                  ),
+                  focusedBorder: UnderlineInputBorder(
+                    borderSide: BorderSide(color: AppTheme.accent),
+                  ),
                 ),
-                focusedBorder: UnderlineInputBorder(
-                  borderSide: BorderSide(color: AppTheme.accent),
-                ),
+                style: TextStyle(color: AppTheme.textPrimary),
               ),
-              style: TextStyle(color: AppTheme.textPrimary),
+              const SizedBox(height: 14),
+              TextField(
+                controller: titleController,
+                decoration: InputDecoration(
+                  labelText: 'Название (необязательно)',
+                  labelStyle: TextStyle(color: AppTheme.textMuted),
+                  enabledBorder: UnderlineInputBorder(
+                    borderSide: BorderSide(color: AppTheme.cardBorder),
+                  ),
+                  focusedBorder: UnderlineInputBorder(
+                    borderSide: BorderSide(color: AppTheme.accent),
+                  ),
+                ),
+                style: TextStyle(color: AppTheme.textPrimary),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text(
+                'Отмена',
+                style: TextStyle(color: AppTheme.textSecondary),
+              ),
+            ),
+            FilledButton(
+              onPressed: () {
+                final url = urlController.text.trim();
+                if (url.isEmpty) return;
+                if (!ExternalLinks.isSecureStreamUrl(url)) {
+                  setDialogState(() {
+                    errorText =
+                        'Нужна HTTPS-ссылка: HTTP-потоки отключены.';
+                  });
+                  return;
+                }
+                final title = titleController.text.trim();
+                player.playUrl(url, title: title);
+                Navigator.of(dialogContext).pop();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Воспроизведение по ссылке...'),
+                    duration: Duration(seconds: 2),
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+              },
+              style: FilledButton.styleFrom(
+                backgroundColor: AppTheme.accent,
+                foregroundColor: Colors.black,
+              ),
+              child: const Text(
+                'Играть',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: Text(
-              'Отмена',
-              style: TextStyle(color: AppTheme.textSecondary),
-            ),
-          ),
-          FilledButton(
-            onPressed: () {
-              final url = urlController.text.trim();
-              if (url.isEmpty) return;
-              final title = titleController.text.trim();
-              player.playUrl(url, title: title);
-              Navigator.of(dialogContext).pop();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Воспроизведение по ссылке...'),
-                  duration: Duration(seconds: 2),
-                  behavior: SnackBarBehavior.floating,
-                ),
-              );
-            },
-            style: FilledButton.styleFrom(
-              backgroundColor: AppTheme.accent,
-              foregroundColor: Colors.black,
-            ),
-            child: const Text(
-              'Играть',
-              style: TextStyle(fontWeight: FontWeight.w700),
-            ),
-          ),
-        ],
       ),
     ).then((_) {
       urlController.dispose();

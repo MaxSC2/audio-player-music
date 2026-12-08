@@ -27,6 +27,7 @@ import '../../core/ui_style.dart';
 import '../../widgets/artwork_palette.dart';
 import 'smart_playlists_sheet.dart';
 import 'duplicate_tracks_tab.dart';
+import '../radio/radio_screen.dart';
 
 /// Shared library content: tracks, collections, history, categories and
 /// duplicate candidates, with shared search, sorting and multi-select tools.
@@ -418,6 +419,23 @@ class _LibraryTabsState extends State<LibraryTabs>
                   borderSide: fieldBorderSide,
                 ),
               ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Онлайн-радио',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  settings: const RouteSettings(name: 'Radio'),
+                  builder: (_) => const RadioScreen(),
+                ),
+              );
+            },
+            icon: Icon(
+              Icons.radio_rounded,
+              color: cardWave
+                  ? const Color(0xFFD8B86B)
+                  : (neon ? Colors.white54 : AppTheme.textSecondary),
             ),
           ),
           IconButton(

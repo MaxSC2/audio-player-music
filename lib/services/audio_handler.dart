@@ -277,7 +277,7 @@ class PlayerAudioHandler extends BaseAudioHandler with SeekHandler {
       title: track.title,
       artist: track.artist,
       album: track.album,
-      duration: Duration(milliseconds: track.duration),
+      duration: track.isLive ? null : Duration(milliseconds: track.duration),
       artUri: artPath != null ? Uri.file(artPath) : null,
     );
   }
