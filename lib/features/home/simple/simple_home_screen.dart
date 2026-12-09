@@ -4,7 +4,7 @@ import '../../../core/ui_style.dart';
 import '../../../providers/player_provider.dart';
 import '../../../ui/theme.dart';
 import '../../mini_player/mini_player.dart';
-import '../../now_playing/now_playing_screen.dart';
+import '../../now_playing/now_playing_route.dart';
 import '../../settings/settings_screen.dart';
 import '../../library/library_tabs.dart';
 import '../../library/personal_dj_sheet.dart';
@@ -98,31 +98,7 @@ class SimpleHomeScreen extends StatelessWidget {
           children: [
             MiniPlayer(
               onExpand: () {
-                Navigator.of(context).push(
-                  PageRouteBuilder(
-                    settings: const RouteSettings(name: 'NowPlaying'),
-                    pageBuilder: (_, __, ___) => const NowPlayingScreen(),
-                    transitionsBuilder: (_, anim, __, child) {
-                      return FadeTransition(
-                        opacity: anim,
-                        child: SlideTransition(
-                          position:
-                              Tween<Offset>(
-                                begin: const Offset(0, 0.4),
-                                end: Offset.zero,
-                              ).animate(
-                                CurvedAnimation(
-                                  parent: anim,
-                                  curve: Curves.easeOutCubic,
-                                ),
-                              ),
-                          child: child,
-                        ),
-                      );
-                    },
-                    transitionDuration: const Duration(milliseconds: 350),
-                  ),
-                );
+                Navigator.of(context).push(nowPlayingRoute());
               },
             ),
           ],

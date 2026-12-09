@@ -8,7 +8,7 @@ import '../../library/personal_dj_sheet.dart';
 import '../../../ui/theme.dart';
 import '../../mini_player/mini_player.dart';
 import '../../now_playing/cinematic/cinematic_player_body.dart';
-import '../../now_playing/now_playing_screen.dart';
+import '../../now_playing/now_playing_route.dart';
 import '../../settings/settings_screen.dart';
 import '../../../widgets/queue_sheet.dart';
 import '../../../core/debug_log.dart';
@@ -45,12 +45,7 @@ class _CinematicHomeScreenState extends State<CinematicHomeScreen>
   }
 
   void _expand(BuildContext context) {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        settings: const RouteSettings(name: 'NowPlaying'),
-        builder: (_) => const NowPlayingScreen(),
-      ),
-    );
+    Navigator.of(context).push(nowPlayingRoute());
   }
 
   /// Высота плавающего мини-плеера + нижней навигации (для отступа списка).

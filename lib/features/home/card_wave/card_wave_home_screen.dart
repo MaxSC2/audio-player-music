@@ -8,7 +8,7 @@ import '../../library/library_tabs.dart';
 import '../../library/personal_dj_sheet.dart';
 import '../../mini_player/mini_player.dart';
 import '../../now_playing/card_wave/card_wave_theme.dart';
-import '../../now_playing/now_playing_screen.dart';
+import '../../now_playing/now_playing_route.dart';
 import '../../settings/settings_screen.dart';
 
 /// Cardwave home: library presented as the player's card table.
@@ -45,25 +45,7 @@ class _CardWaveHomeScreenState extends State<CardWaveHomeScreen>
   }
 
   void _openPlayer(BuildContext context) {
-    Navigator.of(context).push(
-      PageRouteBuilder<void>(
-        settings: const RouteSettings(name: 'NowPlaying'),
-        pageBuilder: (_, __, ___) => const NowPlayingScreen(),
-        transitionsBuilder: (_, animation, __, child) => FadeTransition(
-          opacity: animation,
-          child: SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(0, 0.08),
-              end: Offset.zero,
-            ).animate(
-              CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-            ),
-            child: child,
-          ),
-        ),
-        transitionDuration: const Duration(milliseconds: 260),
-      ),
-    );
+    Navigator.of(context).push(nowPlayingRoute());
   }
 
   Widget _bottomOverlay() {
