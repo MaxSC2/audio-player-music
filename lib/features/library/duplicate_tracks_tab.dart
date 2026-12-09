@@ -52,6 +52,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   int? _reportEpoch;
   int? _scheduledEpoch;
   int? _signatureValue;
+  int? _signatureLength;
   List<AudioTrack>? _signatureTracks;
   int _scanGeneration = 0;
   bool _scanning = false;
@@ -146,7 +147,13 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     final tracks = player.allTracks;
     final librarySignature = _librarySignature(tracks);
 
-    if (_acousticEpoch != null && librarySignature != _acousticEpoch) {
+    // Пока идёт удаление, библиотека меняется постепенно. Не сбрасываем
+    // отчёт в этот момент: после операции его отфильтрует _applyRemovedTracks.
+    final libraryMutationInProgress = _deleting || _moving;
+
+    if (!libraryMutationInProgress &&
+        _acousticEpoch != null &&
+        librarySignature != _acousticEpoch) {
       _acousticReport = null;
       _acousticProgress = null;
       _acousticScanning = false;
@@ -160,7 +167,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       unawaited(_acousticService.stopForegroundScan());
     }
 
-    if (librarySignature != _reportEpoch) {
+    if (!libraryMutationInProgress && librarySignature != _reportEpoch) {
       _selectedIds.clear();
       _report = null;
       _progress = null;
@@ -261,7 +268,11 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   /// сортировки её не меняют, поэтому не сбрасывают готовый отчёт и не
   /// перезапускают сканы.
   int _librarySignature(List<AudioTrack> tracks) {
-    if (identical(tracks, _signatureTracks) && _signatureValue != null) {
+    // Список библиотеки может меняться на месте (removeWhere при удалении),
+    // поэтому одной идентичности мало: длина тоже входит в ключ кэша.
+    if (identical(tracks, _signatureTracks) &&
+        tracks.length == _signatureLength &&
+        _signatureValue != null) {
       return _signatureValue!;
     }
     final value = Object.hashAllUnordered(
@@ -280,8 +291,30 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       ),
     );
     _signatureTracks = tracks;
+    _signatureLength = tracks.length;
     _signatureValue = value;
     return value;
+  }
+
+  /// Убирает удалённые файлы из готовых отчётов и сдвигает эпохи на новую
+  /// подпись библиотеки. Так build не запускает полный SHA/акустический скан.
+  void _applyRemovedTracks(PlayerProvider player, Set<int> removedIds) {
+    if (removedIds.isEmpty) return;
+    final signature = _librarySignature(player.allTracks);
+    _report = _report?.withoutTrackIds(removedIds);
+    _acousticReport = _acousticReport?.withoutTrackIds(removedIds);
+    _scheduledEpoch = null;
+    if (_report != null) _reportEpoch = signature;
+    if (_acousticReport != null) _acousticEpoch = signature;
+    if (_mode == _DuplicateMode.exact &&
+        (_report?.exactGroups.isEmpty ?? false) &&
+        (_report?.reviewGroups.isNotEmpty ?? false)) {
+      _mode = _DuplicateMode.review;
+    } else if (_mode == _DuplicateMode.review &&
+        (_report?.reviewGroups.isEmpty ?? false) &&
+        (_report?.exactGroups.isNotEmpty ?? false)) {
+      _mode = _DuplicateMode.exact;
+    }
   }
 
   String _toleranceLabel(int milliseconds) {
@@ -2070,18 +2103,16 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
 
     setState(() => _deleting = true);
     try {
-      final deleted = await player.deleteTracks(selected);
+      final deletedIds = await player.deleteTracksDetailed(selected);
       if (!mounted) return;
       setState(() {
         _selectedIds.clear();
         _deleting = false;
-        _report = null;
-        _reportEpoch = null;
-        _scheduledEpoch = null;
-        _acousticReport = null;
-        _acousticEpoch = null;
-        _acousticProgress = null;
+        // Содержимое оставшихся файлов не менялось: фильтруем готовый отчёт
+        // вместо повторного чтения всей библиотеки.
+        _applyRemovedTracks(player, deletedIds);
       });
+      final deleted = deletedIds.length;
       showNeonSnack(
         context,
         deleted == 0 ? 'Файлы не удалены' : 'Удалено файлов: $deleted',
@@ -2090,7 +2121,6 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
             : Icons.delete_outline_rounded,
         accent: deleted == 0 ? AppTheme.accentAmber : AppTheme.accentCyan,
       );
-      _rescanLibrary(player);
     } catch (_) {
       if (!mounted) return;
       setState(() => _deleting = false);
@@ -2220,19 +2250,22 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
         );
         return;
       }
+      // summary не содержит ID, поэтому вычисляем удалённые файлы по
+      // оставшейся библиотеке: отменённое подтверждение не стирает отчёт.
+      final remainingIds = <int>{
+        for (final track in player.allTracks) track.id,
+      };
+      final removedIds = selected
+          .where((track) => !remainingIds.contains(track.id))
+          .map((track) => track.id)
+          .toSet();
       setState(() {
         _selectedIds.clear();
         _moving = false;
-        _report = null;
-        _reportEpoch = null;
-        _scheduledEpoch = null;
-        _acousticReport = null;
-        _acousticEpoch = null;
-        _acousticProgress = null;
+        _applyRemovedTracks(player, removedIds);
       });
       await _showQuarantineReport(summary);
       if (!mounted) return;
-      _rescanLibrary(player);
     } catch (_) {
       if (!mounted) return;
       setState(() => _moving = false);

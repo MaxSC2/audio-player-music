@@ -161,6 +161,70 @@ void main() {
     });
   });
 
+  group('AcousticScanReport.withoutTrackIds', () {
+    test('keeps groups with two files and promotes a new representative', () {
+      final report = AcousticScanReport(
+        groups: <AcousticDuplicateGroup>[
+          AcousticDuplicateGroup(
+            members: <AcousticGroupMember>[
+              AcousticGroupMember(track: _track(1), similarity: 1),
+              AcousticGroupMember(track: _track(2), similarity: 0.95),
+              AcousticGroupMember(track: _track(3), similarity: 0.9),
+            ],
+          ),
+        ],
+        totalTracks: 3,
+        checkedFiles: 3,
+      );
+
+      final updated = report.withoutTrackIds(<int>{1});
+
+      expect(updated.groups, hasLength(1));
+      final members = updated.groups.single.members;
+      expect(members.map((member) => member.track.id), <int>[2, 3]);
+      expect(members.first.similarity, 1);
+      expect(updated.groups.single.representative.id, 2);
+      expect(updated.totalTracks, 2);
+      expect(updated.checkedFiles, 2);
+    });
+
+    test('drops groups that have fewer than two files left', () {
+      final report = AcousticScanReport(
+        groups: <AcousticDuplicateGroup>[
+          AcousticDuplicateGroup(
+            members: <AcousticGroupMember>[
+              AcousticGroupMember(track: _track(1), similarity: 1),
+              AcousticGroupMember(track: _track(2), similarity: 0.9),
+            ],
+          ),
+        ],
+        totalTracks: 2,
+        checkedFiles: 2,
+      );
+
+      final updated = report.withoutTrackIds(<int>{2});
+
+      expect(updated.groups, isEmpty);
+      expect(updated.hasGroups, isFalse);
+      expect(updated.totalTracks, 1);
+    });
+
+    test('returns the same report when nothing was removed', () {
+      final report = AcousticScanReport(
+        groups: <AcousticDuplicateGroup>[
+          AcousticDuplicateGroup(
+            members: <AcousticGroupMember>[
+              AcousticGroupMember(track: _track(1), similarity: 1),
+              AcousticGroupMember(track: _track(2), similarity: 0.9),
+            ],
+          ),
+        ],
+      );
+
+      expect(identical(report.withoutTrackIds(<int>{}), report), isTrue);
+    });
+  });
+
   group('scanAcousticDuplicates', () {
     test('uses cache, fingerprints new tracks and groups results', () async {
       final tracks = <AudioTrack>[

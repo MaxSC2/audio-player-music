@@ -107,4 +107,72 @@ class DuplicateReport {
 
   bool get hasAnyExact => exactGroups.isNotEmpty;
   bool get hasAnyReview => reviewGroups.isNotEmpty;
+
+  /// Отчёт без указанных файлов.
+  ///
+  /// После удаления копий содержимое оставшихся файлов не меняется, поэтому
+  /// повторный SHA-256 не нужен: достаточно убрать удалённые треки и группы,
+  /// в которых осталось меньше двух файлов. Счётчики проверки уменьшаются на
+  /// число удалённых файлов, которые были в отчёте.
+  DuplicateReport withoutTrackIds(Set<int> removedIds) {
+    if (removedIds.isEmpty) return this;
+    final removedInReport = removedIds.where(_containsTrack).length;
+
+    final exact = <ExactDuplicateGroup>[];
+    final exactIds = <int>{};
+    for (final group in exactGroups) {
+      final tracks = group.tracks
+          .where((track) => !removedIds.contains(track.id))
+          .toList(growable: false);
+      if (tracks.length < 2) continue;
+      exact.add(
+        ExactDuplicateGroup(hash: group.hash, size: group.size, tracks: tracks),
+      );
+      exactIds.addAll(tracks.map((track) => track.id));
+    }
+    exact.sort((a, b) {
+      final byWaste = b.wastedBytes.compareTo(a.wastedBytes);
+      if (byWaste != 0) return byWaste;
+      return b.tracks.length.compareTo(a.tracks.length);
+    });
+
+    final review = <ReviewDuplicateGroup>[];
+    for (final group in reviewGroups) {
+      final tracks = group.tracks
+          .where((track) => !removedIds.contains(track.id))
+          .toList(growable: false);
+      if (tracks.length < 2) continue;
+      review.add(
+        ReviewDuplicateGroup(
+          tracks: tracks,
+          confidence: group.confidence,
+          reason: group.reason,
+          containsExactCopy: tracks.any((track) => exactIds.contains(track.id)),
+        ),
+      );
+    }
+    review.sort((a, b) {
+      final byConfidence = a.confidence.index.compareTo(b.confidence.index);
+      if (byConfidence != 0) return byConfidence;
+      return b.tracks.length.compareTo(a.tracks.length);
+    });
+
+    return DuplicateReport(
+      exactGroups: exact,
+      reviewGroups: review,
+      totalCandidates: _reduced(totalCandidates, removedInReport),
+      checkedFiles: _reduced(checkedFiles, removedInReport),
+      hashedFiles: hashedFiles,
+      cacheHits: cacheHits,
+      failedHashes: failedHashes,
+      prefilteredFiles: prefilteredFiles,
+    );
+  }
+
+  bool _containsTrack(int id) =>
+      exactGroups.any((group) => group.tracks.any((track) => track.id == id)) ||
+      reviewGroups.any((group) => group.tracks.any((track) => track.id == id));
+
+  static int _reduced(int value, int amount) =>
+      (value - amount).clamp(0, value);
 }

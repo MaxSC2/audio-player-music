@@ -144,4 +144,51 @@ class AcousticScanReport {
   bool get hasGroups => groups.isNotEmpty;
 
   String get thresholdLabel => '${(threshold * 100).round()}%';
+
+  /// Отчёт без указанных файлов: удалённые треки убираются из групп, а группы
+  /// с одним оставшимся файлом исчезают. Первый оставшийся файл становится
+  /// рекомендуемым (его сходство с самим собой — 100%).
+  ///
+  /// Сходство остальных членов группы было посчитано относительно удалённого
+  /// файла, поэтому после такой фильтрации оно приблизительное. Это дешевле,
+  /// чем заново декодировать и сравнивать всю библиотеку.
+  AcousticScanReport withoutTrackIds(Set<int> removedIds) {
+    if (removedIds.isEmpty) return this;
+
+    final filtered = <AcousticDuplicateGroup>[];
+    for (final group in groups) {
+      final kept = group.members
+          .where((member) => !removedIds.contains(member.track.id))
+          .toList(growable: false);
+      if (kept.length < 2) continue;
+      filtered.add(
+        AcousticDuplicateGroup(
+          members: <AcousticGroupMember>[
+            AcousticGroupMember(track: kept.first.track, similarity: 1),
+            ...kept.skip(1),
+          ],
+        ),
+      );
+    }
+    filtered.sort((a, b) {
+      final byCount = b.fileCount.compareTo(a.fileCount);
+      if (byCount != 0) return byCount;
+      return b.confidence.compareTo(a.confidence);
+    });
+
+    final removed = removedIds.length;
+    return AcousticScanReport(
+      groups: filtered,
+      totalTracks: _reduced(totalTracks, removed),
+      checkedFiles: _reduced(checkedFiles, removed),
+      fingerprintedFiles: fingerprintedFiles,
+      cacheHits: cacheHits,
+      failedFiles: failedFiles,
+      maxSeconds: maxSeconds,
+      threshold: threshold,
+    );
+  }
+
+  static int _reduced(int value, int amount) =>
+      (value - amount).clamp(0, value);
 }
