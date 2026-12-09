@@ -185,8 +185,16 @@ jobs:
             test -s "android/app/src/main/jniLibs/$abi/libneonwave_fp.so"
             file "android/app/src/main/jniLibs/$abi/libneonwave_fp.so"
           done
-          nm -D android/app/src/main/jniLibs/arm64-v8a/libneonwave_fp.so \
-            | grep -q AcousticFingerprintBridge_nativeCreate
+          symbols="$(nm -D android/app/src/main/jniLibs/arm64-v8a/libneonwave_fp.so)"
+          if echo "$symbols" | grep -q 'Java_com_example_audio_player_'; then
+            echo "Unmangled JNI symbol found; '_' in audio_player must be exported as '_1'." >&2
+            exit 1
+          fi
+          for name in nativeCreate nativeStart nativeFeed nativeFinish \
+                      nativeDestroy nativeSimilarity nativeGroup nativeVersion; do
+            echo "$symbols" \
+              | grep -q "Java_com_example_audio_1player_AcousticFingerprintBridge_${name}$"
+          done
 
       - name: Build APK
         run: flutter build apk --release

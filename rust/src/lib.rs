@@ -238,8 +238,10 @@ macro_rules! jni_guard {
     };
 }
 
+// JNI mangles '_' in the package name as "_1". For com.example.audio_player
+// the exported names must start with Java_com_example_audio_1player_.
 #[no_mangle]
-pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_nativeCreate(
+pub extern "system" fn Java_com_example_audio_1player_AcousticFingerprintBridge_nativeCreate(
     mut env: JNIEnv,
     _this: JObject,
 ) -> jlong {
@@ -251,7 +253,7 @@ pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_n
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_nativeStart(
+pub extern "system" fn Java_com_example_audio_1player_AcousticFingerprintBridge_nativeStart(
     mut env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -299,7 +301,7 @@ pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_n
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_nativeFeed(
+pub extern "system" fn Java_com_example_audio_1player_AcousticFingerprintBridge_nativeFeed(
     mut env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -342,7 +344,7 @@ pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_n
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_nativeFinish(
+pub extern "system" fn Java_com_example_audio_1player_AcousticFingerprintBridge_nativeFinish(
     mut env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -381,7 +383,7 @@ pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_n
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_nativeDestroy(
+pub extern "system" fn Java_com_example_audio_1player_AcousticFingerprintBridge_nativeDestroy(
     mut env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -392,7 +394,7 @@ pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_n
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_nativeSimilarity(
+pub extern "system" fn Java_com_example_audio_1player_AcousticFingerprintBridge_nativeSimilarity(
     mut env: JNIEnv,
     _this: JObject,
     left: JString,
@@ -426,7 +428,7 @@ pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_n
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_nativeGroup(
+pub extern "system" fn Java_com_example_audio_1player_AcousticFingerprintBridge_nativeGroup(
     mut env: JNIEnv,
     _this: JObject,
     fingerprints: JString,
@@ -481,7 +483,7 @@ pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_n
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_audio_player_AcousticFingerprintBridge_nativeVersion(
+pub extern "system" fn Java_com_example_audio_1player_AcousticFingerprintBridge_nativeVersion(
     mut env: JNIEnv,
     _this: JObject,
 ) -> jstring {
