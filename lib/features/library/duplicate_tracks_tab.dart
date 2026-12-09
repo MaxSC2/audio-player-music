@@ -51,6 +51,8 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   DuplicateScanProgress? _progress;
   int? _reportEpoch;
   int? _scheduledEpoch;
+  int? _signatureValue;
+  List<AudioTrack>? _signatureTracks;
   int _scanGeneration = 0;
   bool _scanning = false;
   bool _autoScanPaused = false;
@@ -136,11 +138,15 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final dataEpoch = context.select<PlayerProvider, int>((p) => p.dataEpoch);
+    // dataEpoch меняется и от избранного, и от истории прослушиваний.
+    // Для дублей важны только сами файлы, поэтому сравниваем подпись
+    // библиотеки, а не общий счётчик данных.
+    context.select<PlayerProvider, int>((p) => p.dataEpoch);
     final player = context.read<PlayerProvider>();
     final tracks = player.allTracks;
+    final librarySignature = _librarySignature(tracks);
 
-    if (_acousticEpoch != null && dataEpoch != _acousticEpoch) {
+    if (_acousticEpoch != null && librarySignature != _acousticEpoch) {
       _acousticReport = null;
       _acousticProgress = null;
       _acousticScanning = false;
@@ -154,12 +160,12 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       unawaited(_acousticService.stopForegroundScan());
     }
 
-    if (dataEpoch != _reportEpoch) {
+    if (librarySignature != _reportEpoch) {
       _selectedIds.clear();
       _report = null;
       _progress = null;
       _reportEpoch = null;
-      _scheduleScan(dataEpoch, tracks.length);
+      _scheduleScan(librarySignature, tracks.length);
     }
 
     final report = _report;
@@ -245,6 +251,37 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
 
   void _leaveAcousticMode() {
     _selectMode(_returnMode);
+  }
+
+  void _rescanLibrary(PlayerProvider player) {
+    unawaited(_startScan(_librarySignature(player.allTracks)));
+  }
+
+  /// Подпись именно файлов библиотеки: избранное, история и порядок
+  /// сортировки её не меняют, поэтому не сбрасывают готовый отчёт и не
+  /// перезапускают сканы.
+  int _librarySignature(List<AudioTrack> tracks) {
+    if (identical(tracks, _signatureTracks) && _signatureValue != null) {
+      return _signatureValue!;
+    }
+    final value = Object.hashAllUnordered(
+      tracks.map(
+        (track) => Object.hash(
+          track.id,
+          track.title,
+          track.artist,
+          track.album,
+          track.duration,
+          track.size,
+          track.dateAdded,
+          track.uri,
+          track.data,
+        ),
+      ),
+    );
+    _signatureTracks = tracks;
+    _signatureValue = value;
+    return value;
   }
 
   String _toleranceLabel(int milliseconds) {
@@ -466,7 +503,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
                           _reportEpoch = null;
                           _scheduledEpoch = null;
                         });
-                        unawaited(_startScan(player.dataEpoch));
+                        _rescanLibrary(player);
                       },
                 icon: const Icon(Icons.fingerprint_rounded),
               ),
@@ -664,7 +701,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
                               _reportEpoch = null;
                               _scheduledEpoch = null;
                             });
-                            unawaited(_startScan(player.dataEpoch));
+                            _rescanLibrary(player);
                           },
                         ),
                     ],
@@ -989,7 +1026,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
 
     final generation = ++_acousticGeneration;
     final previousReport = _acousticReport;
-    final epoch = player.dataEpoch;
+    final epoch = _librarySignature(tracks);
     setState(() {
       _acousticScanning = true;
       _acousticCancelling = false;
@@ -1961,7 +1998,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
           _acousticEpoch = null;
           _acousticProgress = null;
         });
-        unawaited(_startScan(player.dataEpoch));
+        _rescanLibrary(player);
       }
     } catch (_) {
       if (!mounted) return;
@@ -2053,7 +2090,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
             : Icons.delete_outline_rounded,
         accent: deleted == 0 ? AppTheme.accentAmber : AppTheme.accentCyan,
       );
-      unawaited(_startScan(player.dataEpoch));
+      _rescanLibrary(player);
     } catch (_) {
       if (!mounted) return;
       setState(() => _deleting = false);
@@ -2195,7 +2232,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       });
       await _showQuarantineReport(summary);
       if (!mounted) return;
-      unawaited(_startScan(player.dataEpoch));
+      _rescanLibrary(player);
     } catch (_) {
       if (!mounted) return;
       setState(() => _moving = false);
