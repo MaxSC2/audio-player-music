@@ -89,8 +89,9 @@ class AcousticFingerprintBridge(
             "startForegroundScan" -> {
                 val total = (call.argument<Number>("total")?.toInt() ?: 0)
                     .coerceAtLeast(0)
+                val title = call.argument<String>("title")
                 cancelRequested.set(false)
-                AcousticScanService.start(context, total)
+                AcousticScanService.start(context, total, title)
                 result.success(true)
             }
 

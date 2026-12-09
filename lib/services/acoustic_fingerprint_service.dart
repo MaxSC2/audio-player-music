@@ -60,12 +60,18 @@ class AcousticFingerprintService {
   /// Включает foreground-режим, чтобы Android не замораживал скан при
   /// свёрнутом приложении. Возвращает `false`, если сервис недоступен —
   /// тогда скан всё равно работает, но только на переднем плане.
-  Future<bool> startForegroundScan(int total) async {
+  ///
+  /// Один и тот же сервис используется и для акустического скана, и для
+  /// проверки SHA-256; [title] задаёт заголовок уведомления.
+  Future<bool> startForegroundScan(
+    int total, {
+    String title = 'Сканирование медиатеки',
+  }) async {
     _installHandler();
     try {
       return await _channel.invokeMethod<bool>(
             'startForegroundScan',
-            <String, Object>{'total': total},
+            <String, Object>{'total': total, 'title': title},
           ) ??
           false;
     } catch (_) {

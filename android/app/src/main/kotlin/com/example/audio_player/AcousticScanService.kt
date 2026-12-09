@@ -13,9 +13,10 @@ import android.os.IBinder
 import android.os.PowerManager
 
 /**
- * Держит процесс приложения в foreground-состоянии, пока идёт акустический
- * скан. Сам скан выполняет Dart/Kotlin-мост; сервис нужен только для того,
- * чтобы Android не заморозил приложение при свёрнутом экране.
+ * Держит процесс приложения в foreground-состоянии, пока идёт проверка
+ * дублей (SHA-256) или акустический скан. Сам скан выполняет Dart/Kotlin-мост;
+ * сервис нужен только для того, чтобы Android не заморозил приложение при
+ * свёрнутом экране.
  *
  * Сервис ничего не удаляет и не перемещает. Остановка скана из уведомления
  * лишь просит Dart прекратить текущую операцию.
@@ -28,6 +29,8 @@ class AcousticScanService : Service() {
         private const val ACTION_START = "com.example.audio_player.acoustic.START"
         private const val ACTION_CANCEL = "com.example.audio_player.acoustic.CANCEL"
         private const val EXTRA_TOTAL = "total"
+        private const val EXTRA_TITLE = "title"
+        private const val DEFAULT_TITLE = "Сканирование медиатеки"
 
         /** Вызывается при нажатии «Остановить» в уведомлении. */
         @Volatile
@@ -36,10 +39,11 @@ class AcousticScanService : Service() {
         @Volatile
         private var instance: AcousticScanService? = null
 
-        fun start(context: Context, total: Int) {
+        fun start(context: Context, total: Int, title: String? = null) {
             val intent = Intent(context, AcousticScanService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_TOTAL, total)
+                putExtra(EXTRA_TITLE, title)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -64,6 +68,7 @@ class AcousticScanService : Service() {
 
     private var checked = 0
     private var total = 0
+    private var serviceTitle: String = DEFAULT_TITLE
     private var currentTitle: String? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -92,6 +97,10 @@ class AcousticScanService : Service() {
         when (intent?.action) {
             ACTION_START -> {
                 total = intent.getIntExtra(EXTRA_TOTAL, total)
+                val requestedTitle = intent.getStringExtra(EXTRA_TITLE)?.trim()
+                serviceTitle =
+                    if (requestedTitle.isNullOrEmpty()) DEFAULT_TITLE
+                    else requestedTitle
                 checked = 0
                 currentTitle = null
                 startForegroundCompat(buildNotification())
@@ -169,7 +178,7 @@ class AcousticScanService : Service() {
         val text = if (total > 0) {
             "Проверено $checked из $total"
         } else {
-            "Готовим акустический скан…"
+            "Готовим скан…"
         }
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -179,7 +188,7 @@ class AcousticScanService : Service() {
         }
         builder
             .setSmallIcon(R.drawable.ic_stat_acoustic)
-            .setContentTitle("Акустический скан")
+            .setContentTitle(serviceTitle)
             .setContentText(text)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
@@ -199,10 +208,10 @@ class AcousticScanService : Service() {
         val manager = getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Акустический скан",
+            "Сканирование медиатеки",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Прогресс поиска похожих по звуку треков"
+            description = "Прогресс проверки дублей и поиска похожих треков"
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)

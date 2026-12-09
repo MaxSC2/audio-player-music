@@ -29,6 +29,7 @@ class TrackActionsSheet extends StatelessWidget {
       context: context,
       backgroundColor: Colors.transparent,
       barrierColor: Colors.black.withValues(alpha: Colors.black.a * 0.5),
+      isScrollControlled: true,
       builder: (_) => TrackActionsSheet(track: track),
     );
   }
@@ -38,24 +39,30 @@ class TrackActionsSheet extends StatelessWidget {
     final player = context.watch<PlayerProvider>();
     final isFav = player.isFavorite(track.id);
 
-    return Container(
-      decoration: BoxDecoration(
-        color: AppTheme.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border(top: BorderSide(color: AppTheme.cardBorder)),
-      ),
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildHandle(),
-            _buildHeader(),
-            const SizedBox(height: 18),
-            _buildActions(context, player, isFav),
-          ],
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.92;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: Container(
+        decoration: BoxDecoration(
+          color: AppTheme.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border(top: BorderSide(color: AppTheme.cardBorder)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildHandle(),
+                _buildHeader(),
+                const SizedBox(height: 18),
+                _buildActions(context, player, isFav),
+              ],
+            ),
+          ),
         ),
       ),
     );

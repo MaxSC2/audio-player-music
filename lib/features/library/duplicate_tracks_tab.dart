@@ -79,6 +79,8 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   int _scanRateChecked = 0;
   DuplicateScanPhase? _scanRatePhase;
   Duration? _scanEta;
+  bool _scanBackground = false;
+  DateTime _lastScanNotificationAt = DateTime.fromMillisecondsSinceEpoch(0);
   late final void Function() _nativeCancelCallback = _handleNativeCancel;
 
   @override
@@ -96,9 +98,13 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   }
 
   void _handleNativeCancel() {
-    if (!mounted || !_acousticScanning) return;
-    setState(() => _acousticCancelling = true);
-    _acousticCancelRequested = true;
+    if (!mounted) return;
+    if (_acousticScanning) {
+      setState(() => _acousticCancelling = true);
+      _acousticCancelRequested = true;
+    } else if (_scanning) {
+      _cancelScan();
+    }
   }
 
   Future<void> _checkAcousticAvailability() async {
@@ -278,12 +284,26 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       _scanRateChecked = 0;
       _scanRatePhase = null;
       _scanEta = null;
+      _scanBackground = false;
+      _lastScanNotificationAt = DateTime.fromMillisecondsSinceEpoch(0);
     });
     try {
-      final cache = _cache ??= await MediaHashCache.open();
-      if (!mounted || generation != _scanGeneration) return;
       final player = context.read<PlayerProvider>();
       final tracks = player.allTracks;
+      final background = await _acousticService.startForegroundScan(
+        tracks.length,
+        title: 'Проверка дублей',
+      );
+      if (!mounted || generation != _scanGeneration) {
+        if (!_scanning) {
+          unawaited(_acousticService.stopForegroundScan());
+        }
+        return;
+      }
+      setState(() => _scanBackground = background);
+
+      final cache = _cache ??= await MediaHashCache.open();
+      if (!mounted || generation != _scanGeneration) return;
       final result = await scanDuplicateReport(
         tracks: tracks,
         hasher: _hashService.hashTrack,
@@ -296,6 +316,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
             _progress = progress;
             _updateScanEta(progress);
           });
+          _pushScanNotification(progress);
         },
         isCancelled: () => !mounted || generation != _scanGeneration,
       );
@@ -326,11 +347,21 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
         icon: Icons.error_outline_rounded,
         accent: AppTheme.accentPink,
       );
+    } finally {
+      if (generation == _scanGeneration) {
+        await _acousticService.stopForegroundScan();
+        if (mounted) {
+          setState(() => _scanBackground = false);
+        } else {
+          _scanBackground = false;
+        }
+      }
     }
   }
 
   void _cancelScan() {
     _scanGeneration++;
+    unawaited(_acousticService.stopForegroundScan());
     setState(() {
       _autoScanPaused = true;
       _scanning = false;
@@ -338,6 +369,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       _scheduledEpoch = null;
       _scanEta = null;
       _scanRateAt = null;
+      _scanBackground = false;
     });
   }
 
@@ -534,6 +566,34 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     );
   }
 
+  /// Экран прогресса скана должен прокручиваться: на небольших экранах
+  /// кнопка «Отмена» иначе уходит под мини-плеер и системную навигацию.
+  Widget _buildScrollableProgress(Widget child) {
+    return Expanded(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          const topPadding = 28.0;
+          final bottomPadding = 28.0 + widget.bottomInset;
+          final available = constraints.maxHeight - topPadding - bottomPadding;
+          return SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              28,
+              topPadding,
+              28,
+              bottomPadding,
+            ),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: available < 0 ? 0 : available,
+              ),
+              child: Center(child: child),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildScanProgress() {
     final progress = _progress;
     final fraction = progress?.fraction;
@@ -549,77 +609,71 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       if ((progress?.fromCache ?? 0) > 0) 'из кэша ${progress!.fromCache}',
       if (etaText != null) 'осталось $etaText',
     ];
-    return Expanded(
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.fingerprint_rounded,
-                  size: 46, color: AppTheme.accentCyan),
-              const SizedBox(height: 16),
-              Text(
-                total == 0
-                    ? 'Ищем файлы одинакового размера…'
-                    : quick
-                        ? 'Быстрая проверка: ${progress?.checked ?? 0} из $total'
-                        : 'Проверяем SHA-256: ${progress?.checked ?? 0} из $total',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: AppTheme.textPrimary,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                quick
-                    ? 'Читаем начало, середину и конец файлов. Полный SHA-256 '
-                        'понадобится только для совпавших кандидатов.'
-                    : 'Быстрая проверка уже отсеяла заведомо разные файлы. '
-                        'Полностью читаем только оставшихся кандидатов.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: AppTheme.textSecondary,
-                  fontSize: 12,
-                  height: 1.35,
-                ),
-              ),
-              const SizedBox(height: 14),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: LinearProgressIndicator(
-                  value: fraction,
-                  minHeight: 8,
-                  backgroundColor: AppTheme.surfaceLight,
-                  color: AppTheme.accentCyan,
-                ),
-              ),
-              if (progress?.currentTitle != null && total > 0) ...[
-                const SizedBox(height: 12),
-                Text(
-                  progress!.currentTitle!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
-                ),
-              ],
-              if (details.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  details.join(' · '),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
-                ),
-              ],
-              const SizedBox(height: 8),
-              TextButton(
-                onPressed: _cancelScan,
-                child: const Text('Отмена'),
-              ),
-            ],
+    return _buildScrollableProgress(
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.fingerprint_rounded, size: 46, color: AppTheme.accentCyan),
+          const SizedBox(height: 16),
+          Text(
+            total == 0
+                ? 'Ищем файлы одинакового размера…'
+                : quick
+                    ? 'Быстрая проверка: ${progress?.checked ?? 0} из $total'
+                    : 'Проверяем SHA-256: ${progress?.checked ?? 0} из $total',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: AppTheme.textPrimary,
+              fontWeight: FontWeight.w700,
+            ),
           ),
-        ),
+          const SizedBox(height: 6),
+          Text(
+            quick
+                ? 'Читаем начало, середину и конец файлов. Полный SHA-256 '
+                    'понадобится только для совпавших кандидатов.'
+                : 'Быстрая проверка уже отсеяла заведомо разные файлы. '
+                    'Полностью читаем только оставшихся кандидатов.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: AppTheme.textSecondary,
+              fontSize: 12,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 14),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: fraction,
+              minHeight: 8,
+              backgroundColor: AppTheme.surfaceLight,
+              color: AppTheme.accentCyan,
+            ),
+          ),
+          if (progress?.currentTitle != null && total > 0) ...[
+            const SizedBox(height: 12),
+            Text(
+              progress!.currentTitle!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+            ),
+          ],
+          if (details.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              details.join(' · '),
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
+            ),
+          ],
+          const SizedBox(height: 8),
+          TextButton(
+            onPressed: _cancelScan,
+            child: const Text('Отмена'),
+          ),
+        ],
       ),
     );
   }
@@ -668,6 +722,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
 
     final background = await _acousticService.startForegroundScan(
       tracks.length,
+      title: 'Акустический скан',
     );
     if (!mounted || generation != _acousticGeneration) {
       unawaited(_acousticService.stopForegroundScan());
@@ -783,6 +838,24 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     _scanEta = Duration(milliseconds: (perItem * remaining).round());
     _scanRateAt = now;
     _scanRateChecked = progress.checked;
+  }
+
+  void _pushScanNotification(DuplicateScanProgress progress) {
+    if (!_scanBackground) return;
+    final now = DateTime.now();
+    final done = progress.total > 0 && progress.checked >= progress.total;
+    if (!done &&
+        now.difference(_lastScanNotificationAt) < const Duration(seconds: 1)) {
+      return;
+    }
+    _lastScanNotificationAt = now;
+    unawaited(
+      _acousticService.updateForegroundScan(
+        checked: progress.checked,
+        total: progress.total,
+        title: progress.currentTitle,
+      ),
+    );
   }
 
   void _pushAcousticNotification(AcousticScanProgress progress) {
@@ -1004,81 +1077,76 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       if (elapsed != null) 'прошло ${_formatElapsed(elapsed)}',
       if (etaText != null) 'осталось $etaText',
     ];
-    return Expanded(
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.graphic_eq_rounded, size: 46, color: AppTheme.accent),
-              const SizedBox(height: 16),
-              Text(
-                _acousticCancelling
-                    ? 'Останавливаем скан…'
-                    : total == 0
-                        ? 'Готовим акустический скан…'
-                        : 'Слушаем треки: $checked из $total',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: AppTheme.textPrimary,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                _acousticBackground
-                    ? 'Скан идёт в фоне: можно свернуть приложение или '
-                        'погасить экран. Не закрывайте его свайпом. Если '
-                        'система агрессивно экономит батарею, разрешите '
-                        'NeonWave работу без ограничений.'
-                    : 'Фоновый режим не включился: держите приложение '
-                        'открытым, иначе Android может заморозить скан.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: _acousticBackground
-                      ? AppTheme.textSecondary
-                      : AppTheme.accentAmber,
-                  fontSize: 12,
-                ),
-              ),
-              const SizedBox(height: 14),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: LinearProgressIndicator(
-                  value: progress?.fraction,
-                  minHeight: 8,
-                  backgroundColor: AppTheme.surfaceLight,
-                  color: AppTheme.accent,
-                ),
-              ),
-              if (progress?.currentTitle != null && total > 0) ...[
-                const SizedBox(height: 12),
-                Text(
-                  progress!.currentTitle!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
-                ),
-              ],
-              if (details.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  details.join(' · '),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
-                ),
-              ],
-              const SizedBox(height: 8),
-              TextButton(
-                onPressed: _acousticCancelling ? null : _cancelAcousticScan,
-                child: Text(
-                  _acousticCancelling ? 'Останавливаем…' : 'Отмена',
-                ),
-              ),
-            ],
+    return _buildScrollableProgress(
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.graphic_eq_rounded, size: 46, color: AppTheme.accent),
+          const SizedBox(height: 16),
+          Text(
+            _acousticCancelling
+                ? 'Останавливаем скан…'
+                : total == 0
+                    ? 'Готовим акустический скан…'
+                    : 'Слушаем треки: $checked из $total',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: AppTheme.textPrimary,
+              fontWeight: FontWeight.w700,
+            ),
           ),
-        ),
+          const SizedBox(height: 6),
+          Text(
+            _acousticBackground
+                ? 'Скан идёт в фоне: можно свернуть приложение или '
+                    'погасить экран. Не закрывайте его свайпом. Если '
+                    'система агрессивно экономит батарею, разрешите '
+                    'NeonWave работу без ограничений.'
+                : 'Фоновый режим не включился: держите приложение '
+                    'открытым, иначе Android может заморозить скан.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: _acousticBackground
+                  ? AppTheme.textSecondary
+                  : AppTheme.accentAmber,
+              fontSize: 12,
+            ),
+          ),
+          const SizedBox(height: 14),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: progress?.fraction,
+              minHeight: 8,
+              backgroundColor: AppTheme.surfaceLight,
+              color: AppTheme.accent,
+            ),
+          ),
+          if (progress?.currentTitle != null && total > 0) ...[
+            const SizedBox(height: 12),
+            Text(
+              progress!.currentTitle!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+            ),
+          ],
+          if (details.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              details.join(' · '),
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
+            ),
+          ],
+          const SizedBox(height: 8),
+          TextButton(
+            onPressed: _acousticCancelling ? null : _cancelAcousticScan,
+            child: Text(
+              _acousticCancelling ? 'Останавливаем…' : 'Отмена',
+            ),
+          ),
+        ],
       ),
     );
   }
