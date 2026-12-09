@@ -29,6 +29,39 @@ class AcousticCancelledException implements Exception {
   const AcousticCancelledException();
 }
 
+/// Состояние native-движка для экрана дублей и диагностики.
+class AcousticEngineDiagnostics {
+  const AcousticEngineDiagnostics({
+    required this.available,
+    this.version,
+    this.error,
+    this.abis,
+    this.nativeLibraryDir,
+    this.libraryPresent,
+    this.extractNativeLibs,
+  });
+
+  factory AcousticEngineDiagnostics.fromMap(Map<String, dynamic> map) {
+    return AcousticEngineDiagnostics(
+      available: map['available'] == true,
+      version: map['version']?.toString(),
+      error: map['error']?.toString(),
+      abis: map['abis']?.toString(),
+      nativeLibraryDir: map['nativeLibraryDir']?.toString(),
+      libraryPresent: map['libraryPresent'] as bool?,
+      extractNativeLibs: map['extractNativeLibs'] as bool?,
+    );
+  }
+
+  final bool available;
+  final String? version;
+  final String? error;
+  final String? abis;
+  final String? nativeLibraryDir;
+  final bool? libraryPresent;
+  final bool? extractNativeLibs;
+}
+
 /// Мост к Kotlin-декодеру и Rust-движку отпечатков.
 ///
 /// На не-Android платформах канал отсутствует: [isAvailable] вернёт false,
@@ -113,6 +146,35 @@ class AcousticFingerprintService {
       return false;
     } on PlatformException {
       return false;
+    }
+  }
+
+  /// Возвращает подробности загрузки `libneonwave_fp.so`: точную ошибку,
+  /// ABI и наличие файла в каталоге native-библиотек.
+  Future<AcousticEngineDiagnostics> diagnostics({bool retry = false}) async {
+    try {
+      final map = await _channel.invokeMapMethod<String, dynamic>(
+        'diagnostics',
+        <String, Object>{'retry': retry},
+      );
+      return AcousticEngineDiagnostics.fromMap(
+        map ?? const <String, dynamic>{},
+      );
+    } on MissingPluginException {
+      return const AcousticEngineDiagnostics(
+        available: false,
+        error: 'Канал neonwave/acoustic не зарегистрирован',
+      );
+    } on PlatformException catch (error) {
+      return AcousticEngineDiagnostics(
+        available: false,
+        error: '${error.code}: ${error.message ?? 'ошибка канала'}',
+      );
+    } catch (error) {
+      return AcousticEngineDiagnostics(
+        available: false,
+        error: error.toString(),
+      );
     }
   }
 

@@ -1,11 +1,13 @@
 package com.example.audio_player
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -40,14 +42,49 @@ class AcousticFingerprintBridge(
         private const val MAX_DECODE_TIMEOUT_US = 10_000L
         private const val MAX_FINGERPRINT_WORKERS = 2
 
-        private val libraryLoaded: Boolean by lazy {
+        private fun loadNativeLibrary(context: Context): Result<Unit> = runCatching {
             try {
                 System.loadLibrary("neonwave_fp")
-                true
-            } catch (error: Throwable) {
-                Log.w(TAG, "native fingerprint library is unavailable", error)
-                false
+            } catch (first: Throwable) {
+                // Some installers repackage native libraries in a way that
+                // breaks lookup by name. Loading the extracted file directly
+                // is a safe fallback.
+                val library = File(
+                    context.applicationInfo.nativeLibraryDir,
+                    "libneonwave_fp.so",
+                )
+                if (!library.isFile) throw first
+                Log.w(TAG, "loadLibrary failed, trying ${library.absolutePath}", first)
+                System.load(library.absolutePath)
             }
+        }
+
+        private fun describeError(error: Throwable): String {
+            val message = error.message?.trim().orEmpty()
+            return if (message.isEmpty()) {
+                error.javaClass.simpleName
+            } else {
+                "${error.javaClass.simpleName}: $message"
+            }
+        }
+    }
+
+    private val loadLock = Any()
+
+    @Volatile
+    private var loadResult: Result<Unit>? = null
+
+    private fun ensureLibraryLoaded(force: Boolean = false): Result<Unit> {
+        val cached = loadResult
+        if (cached != null && (!force || cached.isSuccess)) return cached
+        synchronized(loadLock) {
+            val current = loadResult
+            if (current != null && (!force || current.isSuccess)) return current
+            val result = loadNativeLibrary(context).onFailure {
+                Log.w(TAG, "native fingerprint library is unavailable", it)
+            }
+            loadResult = result
+            return result
         }
     }
 
@@ -72,13 +109,53 @@ class AcousticFingerprintBridge(
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "isAvailable" -> result.success(
-                libraryLoaded && runCatching { nativeVersion() }.getOrNull() != null
-            )
+            "isAvailable" -> {
+                val loaded = ensureLibraryLoaded()
+                result.success(
+                    loaded.isSuccess &&
+                        runCatching { nativeVersion() }.getOrNull() != null
+                )
+            }
 
-            "version" -> result.success(
-                if (libraryLoaded) runCatching { nativeVersion() }.getOrNull() else null
-            )
+            "version" -> {
+                val loaded = ensureLibraryLoaded()
+                result.success(
+                    if (loaded.isSuccess) {
+                        runCatching { nativeVersion() }.getOrNull()
+                    } else {
+                        null
+                    }
+                )
+            }
+
+            "diagnostics" -> {
+                val retry = call.argument<Boolean>("retry") == true
+                val loaded = ensureLibraryLoaded(force = retry)
+                val probe = if (loaded.isSuccess) {
+                    runCatching { nativeVersion() }
+                } else {
+                    null
+                }
+                val version = probe?.getOrNull()
+                val nativeDir = context.applicationInfo.nativeLibraryDir
+                val libraryFile = File(nativeDir, "libneonwave_fp.so")
+                val error = loaded.exceptionOrNull()
+                    ?: probe?.exceptionOrNull()
+                val extractNativeLibs =
+                    (context.applicationInfo.flags and
+                        ApplicationInfo.FLAG_EXTRACT_NATIVE_LIBS) != 0
+                result.success(
+                    mapOf(
+                        "available" to (loaded.isSuccess && version != null),
+                        "version" to version,
+                        "error" to error?.let { describeError(it) },
+                        "abis" to Build.SUPPORTED_ABIS.joinToString(", "),
+                        "nativeLibraryDir" to nativeDir,
+                        "libraryPresent" to libraryFile.isFile,
+                        "extractNativeLibs" to extractNativeLibs,
+                    )
+                )
+            }
 
             "cancel" -> {
                 cancelRequested.set(true)
@@ -121,7 +198,7 @@ class AcousticFingerprintBridge(
     }
 
     private fun handleFingerprint(call: MethodCall, result: MethodChannel.Result) {
-        if (!libraryLoaded) {
+        if (!ensureLibraryLoaded().isSuccess) {
             result.error("native_unavailable", "Акустический движок недоступен", null)
             return
         }
@@ -170,7 +247,7 @@ class AcousticFingerprintBridge(
     }
 
     private fun handleGroup(call: MethodCall, result: MethodChannel.Result) {
-        if (!libraryLoaded) {
+        if (!ensureLibraryLoaded().isSuccess) {
             result.error("native_unavailable", "Акустический движок недоступен", null)
             return
         }
@@ -210,7 +287,7 @@ class AcousticFingerprintBridge(
     }
 
     private fun handleSimilarity(call: MethodCall, result: MethodChannel.Result) {
-        if (!libraryLoaded) {
+        if (!ensureLibraryLoaded().isSuccess) {
             result.error("native_unavailable", "Акустический движок недоступен", null)
             return
         }

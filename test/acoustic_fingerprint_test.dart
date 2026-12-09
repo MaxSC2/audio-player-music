@@ -326,4 +326,40 @@ void main() {
       );
     });
   });
+
+  group('AcousticEngineDiagnostics', () {
+    test('разбирает успешную диагностику движка', () {
+      final diagnostics = AcousticEngineDiagnostics.fromMap(
+        const <String, dynamic>{
+          'available': true,
+          'version': 'neonwave_fp 0.1.0',
+          'abis': 'arm64-v8a',
+          'nativeLibraryDir': '/data/app/lib/arm64',
+          'libraryPresent': true,
+          'extractNativeLibs': false,
+        },
+      );
+
+      expect(diagnostics.available, isTrue);
+      expect(diagnostics.version, 'neonwave_fp 0.1.0');
+      expect(diagnostics.error, isNull);
+      expect(diagnostics.abis, 'arm64-v8a');
+      expect(diagnostics.libraryPresent, isTrue);
+      expect(diagnostics.extractNativeLibs, isFalse);
+    });
+
+    test('сохраняет ошибку загрузки библиотеки', () {
+      final diagnostics = AcousticEngineDiagnostics.fromMap(
+        const <String, dynamic>{
+          'available': false,
+          'error': 'UnsatisfiedLinkError: dlopen failed',
+          'libraryPresent': false,
+        },
+      );
+
+      expect(diagnostics.available, isFalse);
+      expect(diagnostics.error, contains('UnsatisfiedLinkError'));
+      expect(diagnostics.libraryPresent, isFalse);
+    });
+  });
 }
