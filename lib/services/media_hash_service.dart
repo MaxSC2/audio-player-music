@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -75,7 +76,12 @@ class MediaHashService {
     final uri = track.uri.trim();
     if (uri.startsWith('content://')) {
       try {
-        return await _channel.invokeMethod<String>('hashUri', {'uri': uri});
+        // Если MediaStore отдал устаревший URI, ContentResolver может
+        // открывать поток бесконечно. Ограничиваем ожидание, чтобы скан
+        // не зависал навсегда и кнопки не оставались заблокированными.
+        return await _channel
+            .invokeMethod<String>('hashUri', {'uri': uri})
+            .timeout(const Duration(seconds: 60));
       } catch (e, st) {
         DebugLog.log('hash: нативное чтение URI не удалось', e, st);
       }

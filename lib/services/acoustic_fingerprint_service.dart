@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 import '../models/audio_track.dart';
@@ -197,14 +199,19 @@ class AcousticFingerprintService {
     }
 
     try {
-      final response = await _channel.invokeMapMethod<String, dynamic>(
-        'fingerprint',
-        <String, Object>{
-          'path': source,
-          'uri': track.uri.trim(),
-          'maxSeconds': maxSeconds,
-        },
-      );
+      // Декодирование 90 секунд аудио на слабом устройстве может занять
+      // заметное время, но не должно длиться бесконечно: иначе скан
+      // навсегда остаётся активным и блокирует кнопки.
+      final response = await _channel
+          .invokeMapMethod<String, dynamic>(
+            'fingerprint',
+            <String, Object>{
+              'path': source,
+              'uri': track.uri.trim(),
+              'maxSeconds': maxSeconds,
+            },
+          )
+          .timeout(const Duration(seconds: 120));
       final fingerprint = response?['fingerprint']?.toString().trim() ?? '';
       if (fingerprint.isEmpty) {
         throw const AcousticFingerprintException('Пустой отпечаток');

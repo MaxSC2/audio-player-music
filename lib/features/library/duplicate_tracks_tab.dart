@@ -54,6 +54,11 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   int? _signatureValue;
   int? _signatureLength;
   List<AudioTrack>? _signatureTracks;
+
+  /// ID, удалённые на этом экране. MediaStore иногда ещё несколько секунд
+  /// возвращает такие строки в выдаче. Не считаем их изменением библиотеки,
+  /// иначе build запускает полный скан и блокирует кнопки.
+  final Set<int> _removedIds = <int>{};
   int _scanGeneration = 0;
   bool _scanning = false;
   bool _autoScanPaused = false;
@@ -145,13 +150,17 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     context.select<PlayerProvider, int>((p) => p.dataEpoch);
     final player = context.read<PlayerProvider>();
     final tracks = player.allTracks;
-    final librarySignature = _librarySignature(tracks);
+    final scanTracks = _scanTracks(tracks);
+    final librarySignature = identical(scanTracks, tracks)
+        ? _librarySignature(scanTracks)
+        : _signatureOf(scanTracks);
 
-    // Пока идёт удаление, библиотека меняется постепенно. Не сбрасываем
-    // отчёт в этот момент: после операции его отфильтрует _applyRemovedTracks.
-    final libraryMutationInProgress = _deleting || _moving;
+    // Пока идёт удаление или ручное обновление, библиотека меняется
+    // постепенно. Не сбрасываем отчёт в этот момент: после удаления его
+    // отфильтрует _applyRemovedTracks, после обновления — _refreshLibrary.
+    final skipSignatureReset = _deleting || _moving || _refreshing;
 
-    if (!libraryMutationInProgress &&
+    if (!skipSignatureReset &&
         _acousticEpoch != null &&
         librarySignature != _acousticEpoch) {
       _acousticReport = null;
@@ -167,12 +176,12 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
       unawaited(_acousticService.stopForegroundScan());
     }
 
-    if (!libraryMutationInProgress && librarySignature != _reportEpoch) {
+    if (!skipSignatureReset && librarySignature != _reportEpoch) {
       _selectedIds.clear();
       _report = null;
       _progress = null;
       _reportEpoch = null;
-      _scheduleScan(librarySignature, tracks.length);
+      _scheduleScan(librarySignature, scanTracks.length);
     }
 
     final report = _report;
@@ -261,8 +270,40 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   }
 
   void _rescanLibrary(PlayerProvider player) {
-    unawaited(_startScan(_librarySignature(player.allTracks)));
+    unawaited(_startScan(_signatureFor(player)));
   }
+
+  /// Список для сканов без файлов, которые уже удалены на этом экране.
+  List<AudioTrack> _scanTracks(List<AudioTrack> tracks) {
+    if (_removedIds.isEmpty) return tracks;
+    return tracks
+        .where((track) => !_removedIds.contains(track.id))
+        .toList(growable: false);
+  }
+
+  int _signatureFor(PlayerProvider player) {
+    final tracks = player.allTracks;
+    if (_removedIds.isEmpty) return _librarySignature(tracks);
+    return _signatureOf(
+      tracks.where((track) => !_removedIds.contains(track.id)),
+    );
+  }
+
+  int _signatureOf(Iterable<AudioTrack> tracks) => Object.hashAllUnordered(
+        tracks.map(
+          (track) => Object.hash(
+            track.id,
+            track.title,
+            track.artist,
+            track.album,
+            track.duration,
+            track.size,
+            track.dateAdded,
+            track.uri,
+            track.data,
+          ),
+        ),
+      );
 
   /// Подпись именно файлов библиотеки: избранное, история и порядок
   /// сортировки её не меняют, поэтому не сбрасывают готовый отчёт и не
@@ -275,36 +316,72 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
         _signatureValue != null) {
       return _signatureValue!;
     }
-    final value = Object.hashAllUnordered(
-      tracks.map(
-        (track) => Object.hash(
-          track.id,
-          track.title,
-          track.artist,
-          track.album,
-          track.duration,
-          track.size,
-          track.dateAdded,
-          track.uri,
-          track.data,
-        ),
-      ),
-    );
+    final value = _signatureOf(tracks);
     _signatureTracks = tracks;
     _signatureLength = tracks.length;
     _signatureValue = value;
     return value;
   }
 
+  /// Отменяет текущий SHA-скан, не включая паузу автопроверки.
+  void _abortShaScan() {
+    if (_scanning) {
+      _scanGeneration++;
+      _scanning = false;
+      _progress = null;
+      _scanEta = null;
+      _scanBackground = false;
+      unawaited(_acousticService.stopForegroundScan());
+    }
+    _scheduledEpoch = null;
+  }
+
+  /// Останавливает акустический скан, чтобы ручное действие не ждало его.
+  void _abortAcousticScan() {
+    if (!_acousticScanning) return;
+    _acousticGeneration++;
+    _acousticCancelRequested = true;
+    _acousticScanning = false;
+    _acousticCancelling = false;
+    _acousticProgress = null;
+    _acousticStartedAt = null;
+    _acousticEpoch = null;
+    _acousticBackground = false;
+    unawaited(_acousticService.cancel());
+    unawaited(_acousticService.stopForegroundScan());
+  }
+
+  /// Ручной перезапуск SHA-скана: работает даже если автоскан уже идёт.
+  void _startManualScan(PlayerProvider player) {
+    if (_deleting || _moving || _refreshing) return;
+    setState(() {
+      _abortAcousticScan();
+      _abortShaScan();
+      _autoScanPaused = false;
+      _selectedIds.clear();
+      _report = null;
+      _reportEpoch = null;
+    });
+    _rescanLibrary(player);
+    showNeonSnack(
+      context,
+      'Проверка содержимого запущена',
+      icon: Icons.fingerprint_rounded,
+      accent: AppTheme.accentCyan,
+    );
+  }
+
   /// Убирает удалённые файлы из готовых отчётов и сдвигает эпохи на новую
   /// подпись библиотеки. Так build не запускает полный SHA/акустический скан.
   void _applyRemovedTracks(PlayerProvider player, Set<int> removedIds) {
     if (removedIds.isEmpty) return;
-    final signature = _librarySignature(player.allTracks);
+    _removedIds.addAll(removedIds);
+    final signature = _signatureFor(player);
     _report = _report?.withoutTrackIds(removedIds);
     _acousticReport = _acousticReport?.withoutTrackIds(removedIds);
-    _scheduledEpoch = null;
-    if (_report != null) _reportEpoch = signature;
+    _abortShaScan();
+    _abortAcousticScan();
+    _reportEpoch = signature;
     if (_acousticReport != null) _acousticEpoch = signature;
     if (_mode == _DuplicateMode.exact &&
         (_report?.exactGroups.isEmpty ?? false) &&
@@ -363,7 +440,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
     });
     try {
       final player = context.read<PlayerProvider>();
-      final tracks = player.allTracks;
+      final tracks = _scanTracks(player.allTracks);
       final background = await _acousticService.startForegroundScan(
         tracks.length,
         title: 'Проверка дублей',
@@ -524,25 +601,16 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
               ),
               _headerIconButton(
                 tooltip: _scanning
-                    ? 'Идёт проверка'
-                    : _acousticScanning
-                        ? 'Дождитесь акустического скана'
-                        : 'Проверить содержимое',
-                onPressed: _scanning || _acousticScanning
+                    ? 'Проверить содержимое заново'
+                    : 'Проверить содержимое',
+                onPressed: _deleting || _moving || _refreshing
                     ? null
-                    : () {
-                        setState(() {
-                          _report = null;
-                          _reportEpoch = null;
-                          _scheduledEpoch = null;
-                        });
-                        _rescanLibrary(player);
-                      },
+                    : () => _startManualScan(player),
                 icon: const Icon(Icons.fingerprint_rounded),
               ),
               _headerIconButton(
                 tooltip: 'Обновить медиатеку',
-                onPressed: _refreshing || _busy || _scanning
+                onPressed: _refreshing || _deleting || _moving
                     ? null
                     : () => _refreshLibrary(player),
                 icon: _refreshing
@@ -1033,7 +1101,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
 
   Future<void> _startAcousticScan(PlayerProvider player) async {
     if (_acousticScanning || _scanning) return;
-    final tracks = player.allTracks;
+    final tracks = _scanTracks(player.allTracks);
     if (tracks.isEmpty) return;
 
     var available = _acousticAvailable;
@@ -1139,9 +1207,15 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
         accent: AppTheme.accentPink,
       );
     } finally {
-      await _acousticService.stopForegroundScan();
-      if (mounted && generation == _acousticGeneration) {
-        setState(() => _acousticBackground = false);
+      // Если скан уже заменён новым (или отменён вручную), уведомление
+      // принадлежит новому скану — не останавливаем его.
+      if (generation == _acousticGeneration) {
+        await _acousticService.stopForegroundScan();
+        if (mounted) {
+          setState(() => _acousticBackground = false);
+        } else {
+          _acousticBackground = false;
+        }
       }
     }
   }
@@ -2009,11 +2083,19 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
   }
 
   Future<void> _refreshLibrary(PlayerProvider player) async {
-    setState(() => _refreshing = true);
+    if (_refreshing) return;
+    setState(() {
+      _refreshing = true;
+      _selectedIds.clear();
+      // Ручное обновление важнее текущего скана: старый скан всё равно
+      // относится к прежней библиотеке, а новый запустится после запроса.
+      _abortAcousticScan();
+      _abortShaScan();
+    });
     try {
-      final result = await player.refreshLibrary(
-        requestPermissionIfNeeded: true,
-      );
+      final result = await player
+          .refreshLibrary(requestPermissionIfNeeded: true)
+          .timeout(const Duration(seconds: 90));
       if (!mounted) return;
       if (result == null) {
         showNeonSnack(
@@ -2024,6 +2106,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
         );
       } else {
         setState(() {
+          _autoScanPaused = false;
           _report = null;
           _reportEpoch = null;
           _scheduledEpoch = null;
@@ -2032,6 +2115,12 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
           _acousticProgress = null;
         });
         _rescanLibrary(player);
+        showNeonSnack(
+          context,
+          'Медиатека обновлена, проверка запущена',
+          icon: Icons.sync_rounded,
+          accent: AppTheme.accentCyan,
+        );
       }
     } catch (_) {
       if (!mounted) return;
