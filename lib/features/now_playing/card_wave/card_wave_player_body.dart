@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../../../models/audio_track.dart';
 import '../../../providers/player_provider.dart';
 import '../../../widgets/cached_artwork.dart';
+import '../../../widgets/player_feature_row.dart';
 import '../../../widgets/queue_sheet.dart';
 import '../../../widgets/seek_slider.dart';
 import '../../../widgets/track_actions_sheet.dart';
@@ -361,6 +362,14 @@ class _CardWavePlayerBodyState extends State<CardWavePlayerBody>
                 ),
               ),
               IconButton(
+                tooltip: 'Функции плеера',
+                onPressed: () => _openFeatures(track),
+                icon: const Icon(
+                  Icons.tune_rounded,
+                  color: cardWaveGoldSoft,
+                ),
+              ),
+              IconButton(
                 tooltip: state.favorite
                     ? 'Убрать из избранного'
                     : 'В избранное',
@@ -459,6 +468,65 @@ class _CardWavePlayerBodyState extends State<CardWavePlayerBody>
           ),
         ),
       ],
+    );
+  }
+
+  void _openFeatures(AudioTrack track) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: cardWaveSurface,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: cardWaveBorder),
+      ),
+      builder: (sheetCtx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: cardWaveBorder,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  const Icon(
+                    Icons.tune_rounded,
+                    color: cardWaveGold,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Функции плеера · ${track.title}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: cardWaveCream,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              PlayerFeatureRow(track: track),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -688,7 +756,7 @@ class _CardBack extends StatelessWidget {
                       const SizedBox(width: 7),
                       const Expanded(
                         child: Text(
-                          'THE DECK',
+                          'КОЛОДА',
                           style: TextStyle(
                             color: cardWaveCream,
                             fontSize: 11,

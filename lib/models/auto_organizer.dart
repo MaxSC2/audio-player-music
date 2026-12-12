@@ -252,6 +252,8 @@ class PendingMoveEntry {
     required this.size,
     this.path,
     this.dateAdded,
+    this.copyUri,
+    this.sha256,
   });
 
   static const String storageKey = 'organizer_pending_moves_v1';
@@ -261,6 +263,8 @@ class PendingMoveEntry {
   final int size;
   final String? path;
   final int? dateAdded;
+  final String? copyUri;
+  final String? sha256;
 
   Map<String, Object?> toJson() => <String, Object?>{
         'id': id,
@@ -268,6 +272,8 @@ class PendingMoveEntry {
         'size': size,
         'path': path,
         'dateAdded': dateAdded,
+        'copyUri': copyUri,
+        'sha256': sha256,
       };
 
   static PendingMoveEntry? fromJson(Object? raw) {
@@ -281,6 +287,8 @@ class PendingMoveEntry {
       size: (raw['size'] as num?)?.toInt() ?? 0,
       path: raw['path']?.toString(),
       dateAdded: (raw['dateAdded'] as num?)?.toInt(),
+      copyUri: raw['copyUri'] is String ? raw['copyUri'] as String : null,
+      sha256: raw['sha256'] is String ? raw['sha256'] as String : null,
     );
   }
 }
@@ -325,6 +333,11 @@ class AutoOrganizerRun {
     }
     if (error == 'library_loading') {
       return 'Медиатека ещё обновляется. Повторите через несколько секунд.';
+    }
+    if (error == 'copy_unverified') {
+      return 'Копию не удалось подтвердить. Проверьте папку назначения. '
+          'Чтобы заново скопировать файл, отмените ожидающий перенос '
+          'и сбросьте журнал обработки.';
     }
     if (error == 'unsupported') {
       return 'На этой версии Android нет системного подтверждения удаления. '

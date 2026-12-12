@@ -40,8 +40,7 @@ class AlbumMenu extends StatelessWidget {
         if (value == 'play') {
           player.playFromPlaylist(tracks, 0);
         } else if (value == 'shuffle') {
-          final shuffled = List<AudioTrack>.of(tracks)..shuffle();
-          player.playFromPlaylist(shuffled, 0);
+          await player.playShuffled(tracks);
         } else if (value == 'queue') {
           // Пакетно: сохраняет порядок треков и не перезапускает текущий.
           await player.addManyToQueueNext(tracks);

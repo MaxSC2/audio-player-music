@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../../providers/player_provider.dart';
 import '../../../widgets/player_feature_row.dart';
+import '../../../widgets/queue_sheet.dart';
 import 'cinematic_player_body.dart';
 import '../../../core/debug_log.dart';
 
@@ -48,7 +49,27 @@ class CinematicNowPlayingScreen extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 48),
+                    IconButton(
+                      onPressed: () {
+                        showModalBottomSheet<void>(
+                          context: context,
+                          backgroundColor: const Color(0xFF101014),
+                          isScrollControlled: true,
+                          shape: const RoundedRectangleBorder(
+                            borderRadius: BorderRadius.vertical(
+                              top: Radius.circular(24),
+                            ),
+                          ),
+                          builder: (_) => const QueueSheet(),
+                        );
+                      },
+                      icon: const Icon(
+                        Icons.queue_music_rounded,
+                        color: CinematicTheme.textSoft,
+                        size: 24,
+                      ),
+                      tooltip: 'Очередь',
+                    ),
                   ],
                 ),
               ),
@@ -56,6 +77,7 @@ class CinematicNowPlayingScreen extends StatelessWidget {
                 child: CinematicPlayerBody(
                   key: ValueKey('full-${track?.id}'),
                   showFeatures: true,
+                  fullControls: true,
                   features: track == null
                       ? null
                       : Padding(

@@ -1,35 +1,70 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../../../models/audio_track.dart';
 import '../../../providers/player_provider.dart';
 import '../../../widgets/cached_artwork.dart';
 import '../../../widgets/marquee_text.dart';
 import '../../now_playing/cinematic/cinematic_player_body.dart';
 import '../../../core/debug_log.dart';
 
-/// Компактный cinematic-мини: арт, название, play/pause, тонкий прогресс.
-class CinematicMiniPlayer extends StatelessWidget {
+/// Компактный cinematic-мини: арт, название, play/pause, next + свайп треков.
+class CinematicMiniPlayer extends StatefulWidget {
   final VoidCallback onExpand;
 
   const CinematicMiniPlayer({super.key, required this.onExpand});
 
   @override
+  State<CinematicMiniPlayer> createState() => _CinematicMiniPlayerState();
+}
+
+class _CinematicMiniPlayerState extends State<CinematicMiniPlayer> {
+  double _dragDx = 0;
+
+  @override
   Widget build(BuildContext context) {
     DebugLog.rebuild('CinematicMini');
-    final player = context.watch<PlayerProvider>();
-    final track = player.currentTrack;
+    final player = context.read<PlayerProvider>();
+    final track = context.select<PlayerProvider, AudioTrack?>(
+      (p) => p.currentTrack,
+    );
+    final isPlaying = context.select<PlayerProvider, bool>(
+      (p) => p.isPlaying,
+    );
     if (track == null) return const SizedBox.shrink();
 
-    final durMs = player.duration.inMilliseconds;
-    // Акцент из обложки/темы — чтобы мини-плеер, сцена и нижняя панель
-    // читались единой неоновой палитрой (жалоба по скриншотам).
     final accent = cinematicAccent(context, track.id);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
       child: GestureDetector(
-        onTap: onExpand,
-        child: Container(
+        onTap: widget.onExpand,
+        onHorizontalDragUpdate: (details) {
+          setState(() {
+            _dragDx = (_dragDx + details.delta.dx).clamp(-42.0, 42.0);
+          });
+        },
+        onHorizontalDragEnd: (details) {
+          final v = details.primaryVelocity ?? 0;
+          final goNext = _dragDx <= -26 || v <= -320;
+          final goPrev = _dragDx >= 26 || v >= 320;
+          setState(() => _dragDx = 0);
+          if (!goNext && !goPrev) return;
+          HapticFeedback.lightImpact();
+          if (goNext) {
+            unawaited(player.next());
+          } else {
+            unawaited(player.previous(restartCurrent: false));
+          }
+        },
+        onHorizontalDragCancel: () => setState(() => _dragDx = 0),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          transform: Matrix4.translationValues(_dragDx * 0.4, 0, 0),
           height: 62,
           decoration: BoxDecoration(
             color: const Color(0xE60D0D11),
@@ -84,13 +119,24 @@ class CinematicMiniPlayer extends StatelessWidget {
                       ),
                     ),
                     IconButton(
+                      tooltip: isPlaying ? 'Пауза' : 'Воспроизвести',
                       onPressed: player.togglePlay,
                       icon: Icon(
-                        player.isPlaying
+                        isPlaying
                             ? Icons.pause_rounded
                             : Icons.play_arrow_rounded,
                         color: CinematicTheme.text,
                         size: 28,
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Следующий',
+                      onPressed: player.next,
+                      icon: const Icon(
+                        Icons.skip_next_rounded,
+                        color: CinematicTheme.textSoft,
+                        size: 23,
                       ),
                     ),
                     const SizedBox(width: 4),
@@ -103,6 +149,7 @@ class CinematicMiniPlayer extends StatelessWidget {
                   child: ValueListenableBuilder<Duration>(
                     valueListenable: player.positionTick,
                     builder: (_, pos, __) {
+                      final durMs = player.duration.inMilliseconds;
                       final frac = durMs > 0
                           ? (pos.inMilliseconds / durMs)
                               .clamp(0.0, 1.0)

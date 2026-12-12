@@ -23,6 +23,7 @@ class TrackTile extends StatelessWidget {
   final bool cardWave;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+  final Widget? extraTrailing;
 
   const TrackTile({
     super.key,
@@ -35,6 +36,7 @@ class TrackTile extends StatelessWidget {
     this.cardWave = false,
     required this.onTap,
     this.onLongPress,
+    this.extraTrailing,
   });
 
   @override
@@ -228,6 +230,8 @@ class TrackTile extends StatelessWidget {
                   onPressed: () => player.toggleFavorite(track),
                   tooltip: 'В избранное',
                 ),
+
+                if (extraTrailing != null) extraTrailing!,
 
                 // More Options Menu — единое меню (TrackActionsSheet),
                 // то же, что и в плеере (жалоба: меню расходились).

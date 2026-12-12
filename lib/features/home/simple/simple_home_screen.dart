@@ -6,12 +6,40 @@ import '../../../ui/theme.dart';
 import '../../mini_player/mini_player.dart';
 import '../../now_playing/now_playing_route.dart';
 import '../../settings/settings_screen.dart';
+import '../../library/library_bottom_nav.dart';
 import '../../library/library_tabs.dart';
 import '../../library/personal_dj_sheet.dart';
+import '../../../widgets/queue_sheet.dart';
 import '../../../core/debug_log.dart';
 
-class SimpleHomeScreen extends StatelessWidget {
+class SimpleHomeScreen extends StatefulWidget {
   const SimpleHomeScreen({super.key});
+
+  @override
+  State<SimpleHomeScreen> createState() => _SimpleHomeScreenState();
+}
+
+class _SimpleHomeScreenState extends State<SimpleHomeScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabs;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabs = TabController(length: 10, vsync: this);
+    _tabs.addListener(_onTab);
+  }
+
+  void _onTab() {
+    if (!_tabs.indexIsChanging && mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _tabs.removeListener(_onTab);
+    _tabs.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -73,6 +101,24 @@ class SimpleHomeScreen extends StatelessWidget {
             tooltip: 'Personal DJ',
           ),
           IconButton(
+            icon: Icon(
+              Icons.queue_music_rounded,
+              color: AppTheme.textSecondary,
+            ),
+            onPressed: () {
+              showModalBottomSheet<void>(
+                context: context,
+                backgroundColor: AppTheme.surface,
+                isScrollControlled: true,
+                shape: const RoundedRectangleBorder(
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                builder: (_) => const QueueSheet(),
+              );
+            },
+            tooltip: 'Очередь',
+          ),
+          IconButton(
             icon: Icon(Icons.album_rounded, color: AppTheme.textSecondary),
             onPressed: () => context.read<UiStyleController>().setStyle(
               PlayerUIStyle.coverFlow3D,
@@ -90,7 +136,10 @@ class SimpleHomeScreen extends StatelessWidget {
           ),
         ],
       ),
-      body: const LibraryTabs(),
+      body: LibraryTabs(
+        controller: _tabs,
+        showTabBar: false,
+      ),
       bottomNavigationBar: SafeArea(
         top: false,
         child: Column(
@@ -99,6 +148,15 @@ class SimpleHomeScreen extends StatelessWidget {
             MiniPlayer(
               onExpand: () {
                 Navigator.of(context).push(nowPlayingRoute());
+              },
+            ),
+            LibraryBottomNav(
+              current: _tabs.index.clamp(0, 9),
+              accent: AppTheme.accent,
+              onSelect: (i) {
+                if (_tabs.index != i) {
+                  setState(() => _tabs.index = i);
+                }
               },
             ),
           ],

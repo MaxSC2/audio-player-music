@@ -6,8 +6,10 @@ import 'package:provider/provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../models/audio_track.dart';
 import '../../models/display_names.dart';
+import '../../models/ignore_rule.dart';
 import '../../providers/player_provider.dart';
 import '../../screens/artist_detail_screen.dart';
+import '../../screens/folder_detail_screen.dart';
 import '../../screens/playlist_detail_screen.dart';
 import '../../ui/theme.dart';
 import '../../widgets/cached_artwork.dart';
@@ -301,8 +303,14 @@ class _LibraryTabsState extends State<LibraryTabs>
                     _buildFolderList(player),
                     _buildFavoriteList(player, style, swAccent),
                     _buildHistoryList(player, style, swAccent),
-                    MusicDnaTab(neon: widget.neon),
-                    CategoryTab(neon: widget.neon),
+                    MusicDnaTab(
+                      neon: widget.neon,
+                      bottomInset: widget.bottomInset,
+                    ),
+                    CategoryTab(
+                      neon: widget.neon,
+                      bottomInset: widget.bottomInset,
+                    ),
                     DuplicateTracksTab(bottomInset: widget.bottomInset),
                   ],
                 ),
@@ -329,16 +337,40 @@ class _LibraryTabsState extends State<LibraryTabs>
         padding: const EdgeInsets.fromLTRB(16, 8, 6, 2),
         child: Row(
           children: [
-            Text(
-              '${_selectedIds.length} выбрано',
-              style: TextStyle(
-                color: cardWave ? const Color(0xFFE9D39B) : AppTheme.accentLight,
-                fontWeight: FontWeight.w700,
-                fontSize: 15,
+            Expanded(
+              child: Text(
+                '${_selectedIds.length} выбрано',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: cardWave
+                      ? const Color(0xFFE9D39B)
+                      : AppTheme.accentLight,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 14,
+                ),
               ),
             ),
-            const Spacer(),
             IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: Icon(
+                Icons.select_all_rounded,
+                color: AppTheme.textSecondary,
+              ),
+              onPressed: () => _selectAllCurrentTab(player),
+              tooltip: 'Выбрать все',
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: Icon(
+                Icons.playlist_play_rounded,
+                color: AppTheme.accentCyan,
+              ),
+              onPressed: _queueSelectedNext,
+              tooltip: 'Играть следующими',
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
               icon: Icon(
                 Icons.playlist_add_rounded,
                 color: AppTheme.accentGreen,
@@ -347,11 +379,22 @@ class _LibraryTabsState extends State<LibraryTabs>
               tooltip: 'В плейлист',
             ),
             IconButton(
+              visualDensity: VisualDensity.compact,
               icon: Icon(Icons.favorite_rounded, color: AppTheme.accentPink),
               onPressed: _addSelectedToFavorites,
               tooltip: 'В избранное',
             ),
             IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: Icon(
+                Icons.visibility_off_rounded,
+                color: AppTheme.accentAmber,
+              ),
+              onPressed: _ignoreSelected,
+              tooltip: 'Скрыть из плеера',
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
               icon: Icon(
                 Icons.delete_outline_rounded,
                 color: AppTheme.accentPink,
@@ -360,6 +403,7 @@ class _LibraryTabsState extends State<LibraryTabs>
               tooltip: 'Удалить',
             ),
             IconButton(
+              visualDensity: VisualDensity.compact,
               icon: Icon(Icons.close_rounded, color: AppTheme.textSecondary),
               onPressed: _exitSelection,
               tooltip: 'Отмена',
@@ -691,6 +735,102 @@ class _LibraryTabsState extends State<LibraryTabs>
     ];
   }
 
+  Widget _buildQuickPlayBar(
+    PlayerProvider player,
+    List<AudioTrack> tracks, {
+    required bool cardWave,
+  }) {
+    if (tracks.isEmpty) return const SizedBox.shrink();
+    final neon = widget.neon;
+    final border = cardWave
+        ? const Color(0x665B503B)
+        : (neon ? const Color(0x24FFFFFF) : AppTheme.cardBorder);
+    final fill = cardWave
+        ? const Color(0xFF17151A)
+        : (neon ? const Color(0x12FFFFFF) : AppTheme.surfaceLight);
+    final accent = cardWave ? const Color(0xFFD8B86B) : AppTheme.accent;
+    final textCol = cardWave
+        ? const Color(0xFFE9E2D4)
+        : (neon ? Colors.white : AppTheme.textPrimary);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 6, 14, 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => player.playFromPlaylist(tracks, 0),
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: accent.withValues(alpha: 0.45)),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.play_arrow_rounded, color: accent, size: 18),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        'Слушать (${tracks.length})',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: textCol,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => player.playShuffled(tracks),
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                decoration: BoxDecoration(
+                  color: fill,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: border),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.shuffle_rounded,
+                      color: cardWave
+                          ? const Color(0xFFD8B86B)
+                          : AppTheme.accentCyan,
+                      size: 17,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Перемешать',
+                      style: TextStyle(
+                        color: textCol,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildTrackList(PlayerProvider player, PlayerUIStyle style, Color? accent) {
     final cardWave = style == PlayerUIStyle.cardWave;
     final tracks = player.searchTracks(_searchQuery);
@@ -702,46 +842,55 @@ class _LibraryTabsState extends State<LibraryTabs>
 
     GlobalKey keyOf(AudioTrack track) => _tileKey('tracks', track.id);
 
-    return ListView.builder(
-      padding: EdgeInsets.only(top: 6, bottom: _listBottomPad),
-      itemCount: tracks.length,
-      itemBuilder: (context, index) {
-        final track = tracks[index];
-        final isCurrent = player.currentTrack?.id == track.id;
+    return Column(
+      children: [
+        if (tracks.length > 1 && !_selectionMode)
+          _buildQuickPlayBar(player, tracks, cardWave: cardWave),
+        Expanded(
+          child: ListView.builder(
+            padding: EdgeInsets.only(top: 6, bottom: _listBottomPad),
+            itemCount: tracks.length,
+            itemBuilder: (context, index) {
+              final track = tracks[index];
+              final isCurrent = player.currentTrack?.id == track.id;
 
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onLongPressStart: (details) =>
-              _startDragSelection(track, index, tracks, keyOf, details),
-          onLongPressMoveUpdate: _updateDragSelection,
-          onLongPressEnd: (_) => _endDragSelection(),
-          child: SwipeReveal(
-            key: ValueKey('track-${track.id}'),
-            actions: _selectionMode ? const [] : _quickActions(player, track),
-            style: style,
-            accent: accent,
-            child: TrackTile(
-              key: keyOf(track),
-              track: track,
-              isPlaying: isCurrent && player.isPlaying,
-              isCurrent: isCurrent,
-              selected: _selectedIds.contains(track.id),
-              threeD: widget.threeD,
-              neon: widget.neon,
-              cardWave: cardWave,
-              onTap: () {
-                if (_selectionMode) {
-                  _toggleSelection(track);
-                } else if (playlist.length > 1) {
-                  player.playFromPlaylist(playlist, index);
-                } else {
-                  player.playTrack(track);
-                }
-              },
-            ),
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onLongPressStart: (details) =>
+                    _startDragSelection(track, index, tracks, keyOf, details),
+                onLongPressMoveUpdate: _updateDragSelection,
+                onLongPressEnd: (_) => _endDragSelection(),
+                child: SwipeReveal(
+                  key: ValueKey('track-${track.id}'),
+                  actions:
+                      _selectionMode ? const [] : _quickActions(player, track),
+                  style: style,
+                  accent: accent,
+                  child: TrackTile(
+                    key: keyOf(track),
+                    track: track,
+                    isPlaying: isCurrent && player.isPlaying,
+                    isCurrent: isCurrent,
+                    selected: _selectedIds.contains(track.id),
+                    threeD: widget.threeD,
+                    neon: widget.neon,
+                    cardWave: cardWave,
+                    onTap: () {
+                      if (_selectionMode) {
+                        _toggleSelection(track);
+                      } else if (playlist.length > 1) {
+                        player.playFromPlaylist(playlist, index);
+                      } else {
+                        player.playTrack(track);
+                      }
+                    },
+                  ),
+                ),
+              );
+            },
           ),
-        );
-      },
+        ),
+      ],
     );
   }
 
@@ -1354,20 +1503,114 @@ class _LibraryTabsState extends State<LibraryTabs>
               '${tracks.length} ${_pluralTracks(tracks.length)}',
               style: TextStyle(color: AppTheme.textMuted, fontSize: 12),
             ),
-            trailing: IconButton(
-              icon: Icon(
-                Icons.play_circle_fill_rounded,
-                color: AppTheme.accent,
-              ),
-              onPressed: () {
-                if (tracks.isNotEmpty) {
-                  player.playFromPlaylist(tracks, 0);
-                }
-              },
-              tooltip: 'Слушать',
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  icon: Icon(
+                    Icons.play_circle_fill_rounded,
+                    color: AppTheme.accent,
+                  ),
+                  onPressed: () {
+                    if (tracks.isNotEmpty) {
+                      player.playFromPlaylist(tracks, 0);
+                    }
+                  },
+                  tooltip: 'Слушать',
+                ),
+                PopupMenuButton<String>(
+                  icon: Icon(
+                    Icons.more_vert_rounded,
+                    color: AppTheme.textSecondary,
+                    size: 20,
+                  ),
+                  color: AppTheme.surfaceLight,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(color: AppTheme.cardBorder),
+                  ),
+                  onSelected: (action) async {
+                    if (action == 'play' && tracks.isNotEmpty) {
+                      await player.playFromPlaylist(tracks, 0);
+                    } else if (action == 'shuffle' && tracks.isNotEmpty) {
+                      await player.playShuffled(tracks);
+                    } else if (action == 'queue' && tracks.isNotEmpty) {
+                      final messenger = ScaffoldMessenger.of(context);
+                      await player.addManyToQueueNext(tracks);
+                      showNeonSnackOn(
+                        messenger,
+                        'Добавлено в очередь: ${tracks.length}',
+                        icon: Icons.playlist_play_rounded,
+                        accent: AppTheme.accentCyan,
+                      );
+                    } else if (action == 'ignore') {
+                      final messenger = ScaffoldMessenger.of(context);
+                      await player.addIgnoreRule(
+                        path: folder,
+                        type: IgnoreRuleType.folder,
+                        label: name,
+                        keepCurrentPlaying: true,
+                      );
+                      showNeonSnackOn(
+                        messenger,
+                        'Папка «$name» скрыта из плеера',
+                        icon: Icons.folder_off_rounded,
+                        accent: AppTheme.accentAmber,
+                      );
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'play',
+                      child: Row(
+                        children: [
+                          Icon(Icons.play_arrow_rounded, size: 18),
+                          SizedBox(width: 10),
+                          Text('Слушать'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'shuffle',
+                      child: Row(
+                        children: [
+                          Icon(Icons.shuffle_rounded, size: 18),
+                          SizedBox(width: 10),
+                          Text('Перемешать'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'queue',
+                      child: Row(
+                        children: [
+                          Icon(Icons.playlist_play_rounded, size: 18),
+                          SizedBox(width: 10),
+                          Text('В очередь'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'ignore',
+                      child: Row(
+                        children: [
+                          Icon(Icons.folder_off_rounded, size: 18),
+                          SizedBox(width: 10),
+                          Text('Скрыть папку'),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
             onTap: () {
-              player.playFromPlaylist(tracks, 0);
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  settings: const RouteSettings(name: 'FolderDetail'),
+                  builder: (_) => FolderDetailScreen(folderPath: folder),
+                ),
+              );
             },
           ),
         );
@@ -1619,12 +1862,13 @@ class _LibraryTabsState extends State<LibraryTabs>
       PlayerUIStyle style,
       Color? accent) {
     final cardWave = style == PlayerUIStyle.cardWave;
-    final query = _searchQuery;
+    final query = _searchQuery.toLowerCase();
     final favs = player.favoriteTracks
         .where(
           (t) =>
               t.title.toLowerCase().contains(query) ||
-              t.artist.toLowerCase().contains(query),
+              t.artist.toLowerCase().contains(query) ||
+              (t.album ?? '').toLowerCase().contains(query),
         )
         .toList();
 
@@ -1636,51 +1880,60 @@ class _LibraryTabsState extends State<LibraryTabs>
       );
     }
 
-    return ListView.builder(
-      padding: EdgeInsets.only(top: 6, bottom: _listBottomPad),
-      itemCount: favs.length,
-      itemBuilder: (context, index) {
-        final track = favs[index];
-        final isCurrent = player.currentTrack?.id == track.id;
+    return Column(
+      children: [
+        if (favs.length > 1 && !_selectionMode)
+          _buildQuickPlayBar(player, favs, cardWave: cardWave),
+        Expanded(
+          child: ListView.builder(
+            padding: EdgeInsets.only(top: 6, bottom: _listBottomPad),
+            itemCount: favs.length,
+            itemBuilder: (context, index) {
+              final track = favs[index];
+              final isCurrent = player.currentTrack?.id == track.id;
 
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onLongPressStart: (details) => _startDragSelection(
-            track,
-            index,
-            favs,
-            (t) => _tileKey('favorites', t.id),
-            details,
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onLongPressStart: (details) => _startDragSelection(
+                  track,
+                  index,
+                  favs,
+                  (t) => _tileKey('favorites', t.id),
+                  details,
+                ),
+                onLongPressMoveUpdate: _updateDragSelection,
+                onLongPressEnd: (_) => _endDragSelection(),
+                child: SwipeReveal(
+                  key: ValueKey('fav-${track.id}'),
+                  actions:
+                      _selectionMode ? const [] : _quickActions(player, track),
+                  style: style,
+                  accent: accent,
+                  child: TrackTile(
+                    key: _tileKey('favorites', track.id),
+                    track: track,
+                    isPlaying: isCurrent && player.isPlaying,
+                    isCurrent: isCurrent,
+                    selected: _selectedIds.contains(track.id),
+                    threeD: widget.threeD,
+                    neon: widget.neon,
+                    cardWave: cardWave,
+                    onTap: () {
+                      if (_selectionMode) {
+                        _toggleSelection(track);
+                      } else if (favs.length > 1) {
+                        player.playFromPlaylist(favs, index);
+                      } else {
+                        player.playTrack(track);
+                      }
+                    },
+                  ),
+                ),
+              );
+            },
           ),
-          onLongPressMoveUpdate: _updateDragSelection,
-          onLongPressEnd: (_) => _endDragSelection(),
-          child: SwipeReveal(
-            key: ValueKey('fav-${track.id}'),
-            actions: _selectionMode ? const [] : _quickActions(player, track),
-            style: style,
-            accent: accent,
-            child: TrackTile(
-              key: _tileKey('favorites', track.id),
-              track: track,
-              isPlaying: isCurrent && player.isPlaying,
-              isCurrent: isCurrent,
-              selected: _selectedIds.contains(track.id),
-              threeD: widget.threeD,
-              neon: widget.neon,
-              cardWave: cardWave,
-              onTap: () {
-                if (_selectionMode) {
-                  _toggleSelection(track);
-                } else if (favs.length > 1) {
-                  player.playFromPlaylist(favs, index);
-                } else {
-                  player.playTrack(track);
-                }
-              },
-            ),
-          ),
-        );
-      },
+        ),
+      ],
     );
   }
 
@@ -2011,8 +2264,12 @@ class _LibraryTabsState extends State<LibraryTabs>
                 ),
               ),
               onTap: () {
-                player.playTrack(b.track);
-                player.seek(Duration(milliseconds: b.positionMs));
+                unawaited(
+                  player.playTrackAtPosition(
+                    b.track,
+                    Duration(milliseconds: b.positionMs),
+                  ),
+                );
               },
               onLongPress: () =>
                   player.removeBookmark(b.track.id, b.positionMs),
@@ -2181,6 +2438,61 @@ class _LibraryTabsState extends State<LibraryTabs>
 
   List<AudioTrack> _selectedTracksFrom(PlayerProvider player) {
     return player.allTracks.where((t) => _selectedIds.contains(t.id)).toList();
+  }
+
+  void _selectAllCurrentTab(PlayerProvider player) {
+    final query = _searchQuery.toLowerCase();
+    final pool = _tabController.index == 5
+        ? player.favoriteTracks
+            .where(
+              (t) =>
+                  t.title.toLowerCase().contains(query) ||
+                  t.artist.toLowerCase().contains(query) ||
+                  (t.album ?? '').toLowerCase().contains(query),
+            )
+            .toList()
+        : player.searchTracks(_searchQuery);
+    setState(() {
+      if (_selectedIds.length == pool.length) {
+        _selectedIds.clear();
+      } else {
+        _selectedIds
+          ..clear()
+          ..addAll(pool.map((t) => t.id));
+      }
+    });
+  }
+
+  Future<void> _queueSelectedNext() async {
+    final player = context.read<PlayerProvider>();
+    final selected = _selectedTracksFrom(player);
+    if (selected.isEmpty) return;
+    await player.addManyToQueueNext(selected);
+    if (!mounted) return;
+    _exitSelection();
+    showNeonSnack(
+      context,
+      'Добавлено в очередь: ${selected.length}',
+      icon: Icons.playlist_play_rounded,
+      accent: AppTheme.accentCyan,
+    );
+  }
+
+  Future<void> _ignoreSelected() async {
+    final player = context.read<PlayerProvider>();
+    final selected = _selectedTracksFrom(player);
+    if (selected.isEmpty) return;
+    for (final track in selected) {
+      await player.addIgnoreRuleForTrack(track, keepCurrentPlaying: true);
+    }
+    if (!mounted) return;
+    _exitSelection();
+    showNeonSnack(
+      context,
+      'Скрыто из плеера: ${selected.length}',
+      icon: Icons.visibility_off_rounded,
+      accent: AppTheme.accentAmber,
+    );
   }
 
   void _addSelectedToFavorites() {

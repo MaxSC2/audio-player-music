@@ -12,18 +12,24 @@ class MediaHashEntry {
   const MediaHashEntry({
     required this.size,
     required this.dateAdded,
+    this.dateModified,
+    this.fileModifiedUs,
     required this.sha256,
     required this.savedAt,
   });
 
   final int size;
   final int dateAdded;
+  final int? dateModified;
+  final int? fileModifiedUs;
   final String sha256;
   final int savedAt;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'size': size,
         'dateAdded': dateAdded,
+        'dateModified': dateModified,
+        'fileModifiedUs': fileModifiedUs,
         'sha256': sha256,
         'savedAt': savedAt,
       };
@@ -35,6 +41,8 @@ class MediaHashEntry {
     return MediaHashEntry(
       size: (source['size'] as num?)?.toInt() ?? 0,
       dateAdded: (source['dateAdded'] as num?)?.toInt() ?? 0,
+      dateModified: (source['dateModified'] as num?)?.toInt(),
+      fileModifiedUs: (source['fileModifiedUs'] as num?)?.toInt(),
       sha256: sha,
       savedAt: (source['savedAt'] as num?)?.toInt() ?? 0,
     );
@@ -44,7 +52,7 @@ class MediaHashEntry {
 /// Кэш хешей в app-support каталоге.
 ///
 /// Ключ — путь (или content URI), значение действительно только для той же
-/// пары «размер + дата добавления». При изменении файла запись игнорируется.
+/// размера, даты добавления и доступной даты изменения.
 class MediaHashCache {
   MediaHashCache._(this._entries, this._file);
 
@@ -90,6 +98,18 @@ class MediaHashCache {
     return IgnoreRule.normalizePath(raw);
   }
 
+  static int? _diskModifiedUs(AudioTrack track) {
+    final path = track.data?.trim();
+    if (path == null || path.isEmpty) return null;
+    try {
+      final stat = FileStat.statSync(path);
+      if (stat.type == FileSystemEntityType.notFound) return null;
+      return stat.modified.microsecondsSinceEpoch;
+    } catch (_) {
+      return null;
+    }
+  }
+
   String? lookup(AudioTrack track) {
     final identity = identityFor(track);
     if (identity.isEmpty) return null;
@@ -97,6 +117,13 @@ class MediaHashCache {
     if (entry == null) return null;
     if (entry.size != (track.size ?? 0)) return null;
     if (entry.dateAdded != (track.dateAdded ?? 0)) return null;
+    if (entry.dateModified != track.dateModified) return null;
+    final currentDiskUs = _diskModifiedUs(track);
+    if (currentDiskUs != null &&
+        entry.fileModifiedUs != null &&
+        entry.fileModifiedUs != currentDiskUs) {
+      return null;
+    }
     return entry.sha256;
   }
 
@@ -106,6 +133,8 @@ class MediaHashCache {
     _entries[identity] = MediaHashEntry(
       size: track.size ?? 0,
       dateAdded: track.dateAdded ?? 0,
+      dateModified: track.dateModified,
+      fileModifiedUs: _diskModifiedUs(track),
       sha256: sha256,
       savedAt: DateTime.now().millisecondsSinceEpoch,
     );

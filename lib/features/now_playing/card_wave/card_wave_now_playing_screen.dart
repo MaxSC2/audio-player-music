@@ -46,7 +46,7 @@ class CardWaveNowPlayingScreen extends StatelessWidget {
                     child: Column(
                       children: [
                         Text(
-                          'THE DECK',
+                          'КОЛОДА',
                           style: TextStyle(
                             color: cardWaveCream,
                             fontSize: 13,
@@ -56,7 +56,7 @@ class CardWaveNowPlayingScreen extends StatelessWidget {
                         ),
                         SizedBox(height: 3),
                         Text(
-                          'NOW PLAYING',
+                          'СЕЙЧАС НА СТОЛЕ',
                           style: TextStyle(
                             color: cardWaveMuted,
                             fontSize: 9,

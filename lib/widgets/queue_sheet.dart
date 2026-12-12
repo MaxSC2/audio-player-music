@@ -57,6 +57,9 @@ class _QueueSheetState extends State<QueueSheet> {
     final playingVisuals = context.select<PlayerProvider, bool>(
       (p) => p.playingVisuals,
     );
+    final shuffleMode = context.select<PlayerProvider, bool>(
+      (p) => p.shuffleMode,
+    );
 
     return Container(
       decoration: BoxDecoration(
@@ -80,35 +83,66 @@ class _QueueSheetState extends State<QueueSheet> {
 
           // Header
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      gradient: AppTheme.primaryGradient,
-                      borderRadius: BorderRadius.circular(8),
+              Expanded(
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        gradient: AppTheme.primaryGradient,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Icon(
+                        Icons.queue_music_rounded,
+                        color: Colors.white,
+                        size: 18,
+                      ),
                     ),
-                    child: const Icon(
-                      Icons.queue_music_rounded,
-                      color: Colors.white,
-                      size: 18,
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'Очередь (${queue.length})',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: AppTheme.textPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                     ),
+                  ],
+                ),
+              ),
+              GestureDetector(
+                onLongPress: queue.length <= 1
+                    ? null
+                    : () => player.reshuffleQueue(),
+                child: IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    shuffleMode
+                        ? Icons.shuffle_on_rounded
+                        : Icons.shuffle_rounded,
+                    color: shuffleMode
+                        ? AppTheme.accentCyan
+                        : AppTheme.textSecondary,
+                    size: 21,
                   ),
-                  const SizedBox(width: 10),
-                  Text(
-                    'Очередь воспроизведения (${queue.length})',
-                    style: TextStyle(
-                      color: AppTheme.textPrimary,
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
+                  onPressed: queue.isEmpty ? null : player.toggleShuffle,
+                  tooltip: shuffleMode
+                      ? 'Выключить перемешивание (удерживайте — перетасовать)'
+                      : 'Перемешать очередь',
+                ),
               ),
               IconButton(
-                icon: Icon(Icons.pin_rounded, color: AppTheme.textSecondary),
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  Icons.pin_rounded,
+                  color: AppTheme.textSecondary,
+                  size: 21,
+                ),
                 onPressed: () {
                   if (queue.isEmpty) return;
                   showModalBottomSheet<int>(
@@ -133,9 +167,11 @@ class _QueueSheetState extends State<QueueSheet> {
                 tooltip: 'Перейти к треку по номеру',
               ),
               IconButton(
+                visualDensity: VisualDensity.compact,
                 icon: Icon(
                   Icons.bookmark_add_outlined,
                   color: AppTheme.textSecondary,
+                  size: 21,
                 ),
                 onPressed: () {
                   if (queue.isEmpty) return;
@@ -156,9 +192,11 @@ class _QueueSheetState extends State<QueueSheet> {
               ),
               // P2: сохранить очередь как именованный плейлист.
               IconButton(
+                visualDensity: VisualDensity.compact,
                 icon: Icon(
                   Icons.playlist_add_rounded,
                   color: AppTheme.textSecondary,
+                  size: 21,
                 ),
                 onPressed: () async {
                   if (queue.isEmpty) return;
@@ -188,15 +226,12 @@ class _QueueSheetState extends State<QueueSheet> {
                         style: TextStyle(color: AppTheme.textPrimary),
                         decoration: InputDecoration(
                           hintText: 'Название плейлиста',
-                          hintStyle:
-                              TextStyle(color: AppTheme.textMuted),
+                          hintStyle: TextStyle(color: AppTheme.textMuted),
                           enabledBorder: UnderlineInputBorder(
-                            borderSide:
-                                BorderSide(color: AppTheme.cardBorder),
+                            borderSide: BorderSide(color: AppTheme.cardBorder),
                           ),
                           focusedBorder: UnderlineInputBorder(
-                            borderSide:
-                                BorderSide(color: AppTheme.accent),
+                            borderSide: BorderSide(color: AppTheme.accent),
                           ),
                         ),
                       ),
@@ -205,9 +240,7 @@ class _QueueSheetState extends State<QueueSheet> {
                           onPressed: () => Navigator.pop(dctx),
                           child: Text(
                             'Отмена',
-                            style: TextStyle(
-                              color: AppTheme.textSecondary,
-                            ),
+                            style: TextStyle(color: AppTheme.textSecondary),
                           ),
                         ),
                         FilledButton(
@@ -245,8 +278,36 @@ class _QueueSheetState extends State<QueueSheet> {
                 tooltip: 'Сохранить как плейлист',
               ),
               IconButton(
-                icon: Icon(Icons.close_rounded, color: AppTheme.textSecondary),
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  Icons.delete_sweep_rounded,
+                  color: AppTheme.textSecondary,
+                  size: 21,
+                ),
+                onPressed: queue.isEmpty
+                    ? null
+                    : () async {
+                        await player.clearQueue();
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Очередь очищена'),
+                            duration: Duration(seconds: 1),
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      },
+                tooltip: 'Очистить очередь',
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  Icons.close_rounded,
+                  color: AppTheme.textSecondary,
+                  size: 21,
+                ),
                 onPressed: () => Navigator.pop(context),
+                tooltip: 'Закрыть',
               ),
             ],
           ),
@@ -505,12 +566,27 @@ class _QueueSheetState extends State<QueueSheet> {
                                 fontSize: 12,
                               ),
                             ),
+                            InkResponse(
+                              radius: 18,
+                              onTap: () => player.removeFromQueue(index),
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: 8),
+                                child: Tooltip(
+                                  message: 'Убрать из очереди',
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    color: AppTheme.textMuted,
+                                    size: 18,
+                                  ),
+                                ),
+                              ),
+                            ),
                             // P2: ручка перетаскивания (только она начинает
                             // drag — tap по строке по-прежнему запускает трек).
                             ReorderableDragStartListener(
                               index: index,
                               child: Padding(
-                                padding: const EdgeInsets.only(left: 8),
+                                padding: const EdgeInsets.only(left: 6),
                                 child: Icon(
                                   Icons.drag_handle_rounded,
                                   color: AppTheme.textMuted,

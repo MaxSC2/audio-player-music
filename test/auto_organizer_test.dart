@@ -271,6 +271,8 @@ void main() {
         size: 2048,
         path: '/storage/emulated/0/Music/a.mp3',
         dateAdded: 123,
+        copyUri: 'content://storage/document/copied',
+        sha256: 'sha256-of-copy',
       );
       final decoded = PendingMoveEntry.fromJson(entry.toJson());
       expect(decoded, isNotNull);
@@ -279,6 +281,8 @@ void main() {
       expect(decoded.size, 2048);
       expect(decoded.path, entry.path);
       expect(decoded.dateAdded, 123);
+      expect(decoded.copyUri, entry.copyUri);
+      expect(decoded.sha256, entry.sha256);
     });
 
     test('rejects broken entries instead of crashing', () {
@@ -290,6 +294,8 @@ void main() {
       expect(minimal, isNotNull);
       expect(minimal!.size, 0);
       expect(minimal.path, isNull);
+      expect(minimal.copyUri, isNull);
+      expect(minimal.sha256, isNull);
     });
   });
 }

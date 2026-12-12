@@ -8,8 +8,10 @@ import '../../../widgets/three_d_visualizer.dart';
 import '../../../widgets/cover_flow_card.dart';
 import '../../../widgets/cover_flow_carousel.dart';
 import '../../../widgets/marquee_text.dart';
+import '../../../widgets/queue_sheet.dart';
 import '../../../widgets/seek_slider.dart';
 import '../../../widgets/three_d_background.dart';
+import '../../../widgets/track_actions_sheet.dart';
 import '../../library/library_tabs.dart';
 import '../../library/personal_dj_sheet.dart';
 import 'cover_flow_player_sheet.dart';
@@ -326,6 +328,14 @@ class _CoverFlowHomeScreenState extends State<CoverFlowHomeScreen> {
                           onPressed: player.toggleFavoriteCurrent,
                           tooltip: 'В избранное',
                         ),
+                        IconButton(
+                          icon: Icon(
+                            Icons.more_vert_rounded,
+                            color: AppTheme.textSecondary,
+                          ),
+                          onPressed: () => TrackActionsSheet.show(context, track),
+                          tooltip: 'Действия с треком',
+                        ),
                       ],
                     ),
                   ),
@@ -530,6 +540,24 @@ class _CoverFlowHomeScreenState extends State<CoverFlowHomeScreen> {
             ),
           ),
           const Spacer(),
+          IconButton(
+            icon: Icon(
+              Icons.queue_music_rounded,
+              color: AppTheme.textSecondary,
+            ),
+            onPressed: () {
+              showModalBottomSheet<void>(
+                context: context,
+                backgroundColor: AppTheme.surface,
+                isScrollControlled: true,
+                shape: const RoundedRectangleBorder(
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                builder: (_) => const QueueSheet(),
+              );
+            },
+            tooltip: 'Очередь',
+          ),
           IconButton(
             icon: Icon(
               Icons.view_agenda_outlined,

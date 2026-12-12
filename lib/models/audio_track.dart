@@ -7,6 +7,7 @@ class AudioTrack {
   final int duration; // in milliseconds
   final int? size; // in bytes
   final int? dateAdded;
+  final int? dateModified;
   final String? data; // file path
   final int? albumId;
   final bool isFavorite;
@@ -23,6 +24,7 @@ class AudioTrack {
     required this.duration,
     this.size,
     this.dateAdded,
+    this.dateModified,
     this.data,
     this.albumId,
     this.isFavorite = false,
@@ -59,6 +61,7 @@ class AudioTrack {
     Object? duration = _sentinel,
     Object? size = _sentinel,
     Object? dateAdded = _sentinel,
+    Object? dateModified = _sentinel,
     Object? data = _sentinel,
     Object? albumId = _sentinel,
     Object? isFavorite = _sentinel,
@@ -75,6 +78,8 @@ class AudioTrack {
       duration: duration == _sentinel ? this.duration : duration! as int,
       size: size == _sentinel ? this.size : size as int?,
       dateAdded: dateAdded == _sentinel ? this.dateAdded : dateAdded as int?,
+      dateModified:
+          dateModified == _sentinel ? this.dateModified : dateModified as int?,
       data: data == _sentinel ? this.data : data as String?,
       albumId: albumId == _sentinel ? this.albumId : albumId as int?,
       isFavorite:

@@ -73,6 +73,36 @@ void main() {
     expect(report.hashedFiles, 2);
   });
 
+  test('deletion rechecks cached exact copies against current contents',
+      () async {
+    final a = await _write('a.mp3', List<int>.filled(256, 7));
+    final b = await _write('b.mp3', List<int>.filled(256, 7));
+    final tracks = [_track(a.path), _track(b.path)];
+    final cache = MediaHashCache.inMemory();
+    final initial = (await scanDuplicateReport(
+      tracks: tracks,
+      hasher: _fileHasher,
+      cache: cache,
+    ))!;
+
+    Future<bool> canDelete() => verifyExactDuplicateSelection(
+          groups: initial.exactGroups,
+          selectedIds: {tracks.first.id},
+          hasher: _fileHasher,
+        );
+
+    expect(await canDelete(), isTrue);
+    await b.writeAsBytes(List<int>.filled(256, 8));
+    expect(await canDelete(), isFalse);
+
+    final rescanned = (await scanDuplicateReport(
+      tracks: [tracks.first, tracks.last.copyWith(dateModified: 1001)],
+      hasher: _fileHasher,
+      cache: cache,
+    ))!;
+    expect(rescanned.exactGroups, isEmpty);
+  });
+
   test('duration tolerance controls review grouping', () async {
     final a = await _write('a.mp3', List<int>.filled(256, 1));
     final b = await _write('b.mp3', List<int>.filled(256, 2));

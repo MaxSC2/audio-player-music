@@ -7,6 +7,35 @@ import 'media_hash_cache.dart';
 /// детерминированная функция.
 typedef TrackHasher = Future<String?> Function(AudioTrack track);
 
+/// Confirms every selected file still matches a copy that will be retained.
+/// The scan cache and quick signatures are deliberately bypassed.
+Future<bool> verifyExactDuplicateSelection({
+  required Iterable<ExactDuplicateGroup> groups,
+  required Set<int> selectedIds,
+  required TrackHasher hasher,
+}) async {
+  final unverified = selectedIds.toSet();
+  for (final group in groups) {
+    final selected = group.tracks
+        .where((track) => selectedIds.contains(track.id))
+        .toList(growable: false);
+    if (selected.isEmpty) continue;
+    for (final track in selected) {
+      if (await hasher(track) != group.hash) return false;
+    }
+    var matchingCopy = false;
+    for (final track in group.tracks) {
+      if (!selectedIds.contains(track.id) && await hasher(track) == group.hash) {
+        matchingCopy = true;
+        break;
+      }
+    }
+    if (!matchingCopy) return false;
+    unverified.removeAll(selected.map((track) => track.id));
+  }
+  return unverified.isEmpty;
+}
+
 /// Быстрый отпечаток файла по нескольким небольшим блокам (начало, середина,
 /// конец). Совпадение быстрых отпечатков ничего не гарантирует, а вот различие
 /// доказывает, что файлы не идентичны. `null` — прочитать не удалось,

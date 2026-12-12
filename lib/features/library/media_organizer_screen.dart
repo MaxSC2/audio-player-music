@@ -820,11 +820,11 @@ class _MediaOrganizerScreenState extends State<MediaOrganizerScreen> {
       ...report.copied,
       ...report.skipped,
     ];
-    // Удаляем источники всех обработанных файлов: нативная часть проверяет
-    // и размер, и SHA-256, поэтому «уже было в папке» — реальная копия.
+    // Удаляем источники только проверенных файлов (непустой URI + полный SHA-256).
     if (move && report.ok && !report.cancelled && handledItems.isNotEmpty) {
       final byId = {for (final track in selected) track.id: track};
       final handledTracks = handledItems
+          .where((item) => item.uri.isNotEmpty && item.sha256.length == 64)
           .map((item) => byId[item.id])
           .whereType<AudioTrack>()
           .toList(growable: false);

@@ -11,8 +11,8 @@ import '../models/ignore_rule.dart';
 /// Кэш акустических отпечатков в app-support каталоге.
 ///
 /// Отпечаток Chromaprint зависит только от содержимого файла, поэтому запись
-/// переиспользуется, пока не изменились размер и дата добавления. Кэш не
-/// влияет на решения об удалении: он лишь ускоряет повторный скан.
+/// переиспользуется при совпадении размера, даты добавления и доступной
+/// даты изменения.
 class AcousticFingerprintCache {
   AcousticFingerprintCache._(this._entries, this._file);
 
@@ -77,6 +77,7 @@ class AcousticFingerprintCache {
     if (entry == null || !entry.isUsable) return null;
     if (entry.size != (track.size ?? 0)) return null;
     if (entry.dateAdded != (track.dateAdded ?? 0)) return null;
+    if (entry.dateModified != track.dateModified) return null;
     return entry;
   }
 

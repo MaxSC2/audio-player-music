@@ -193,6 +193,18 @@ class MediaOrganizerService {
     } catch (_) {}
   }
 
+  Future<Set<int>> verifyCopies(List<Map<String, Object?>> files) async {
+    try {
+      final ids = await _channel.invokeListMethod<int>(
+        'verifyOrganizerCopies',
+        <String, Object?>{'files': files},
+      );
+      return ids?.toSet() ?? <int>{};
+    } catch (_) {
+      return <int>{};
+    }
+  }
+
   /// Дописывает записи в `manifest.json` папки карантина.
   ///
   /// Манифест не заменяет журнал приложения: он нужен, чтобы originals

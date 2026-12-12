@@ -6,7 +6,9 @@ import '../../providers/player_provider.dart';
 import '../../screens/artist_detail_screen.dart';
 import '../../widgets/cached_artwork.dart';
 import '../../widgets/collection_cards.dart';
+import '../mini_player/mini_player.dart';
 import '../now_playing/cinematic/cinematic_player_body.dart';
+import '../now_playing/now_playing_route.dart';
 
 /// Коллекция (фишка стиля Неон, референс 04): переключатель
 /// Альбомы/Исполнители, chips-фильтр, сетка альбомов, аватары артистов.
@@ -29,6 +31,12 @@ class _NeonCollectionScreenState extends State<NeonCollectionScreen> {
 
     return Scaffold(
       backgroundColor: CinematicTheme.bg,
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: MiniPlayer(
+          onExpand: () => Navigator.of(context).push(nowPlayingRoute()),
+        ),
+      ),
       body: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -403,12 +411,31 @@ class _ArtistsBlock extends StatelessWidget {
                   ),
                 ),
                 const Spacer(),
-                Text(
-                  'Все ${artists.length} ›',
-                  style: const TextStyle(
-                    color: Color(0xFF38BDF8),
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                GestureDetector(
+                  onTap: () {
+                    final allArtistTracks = player.visibleTracks;
+                    if (allArtistTracks.isNotEmpty) {
+                      player.playShuffled(allArtistTracks);
+                    }
+                  },
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.shuffle_rounded,
+                        color: Color(0xFF38BDF8),
+                        size: 15,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Перемешать (${artists.length}) ›',
+                        style: const TextStyle(
+                          color: Color(0xFF38BDF8),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(width: 20),

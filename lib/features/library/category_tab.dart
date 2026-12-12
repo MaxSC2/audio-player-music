@@ -10,8 +10,9 @@ import '../../core/debug_log.dart';
 class CategoryTab extends StatefulWidget {
   /// Neon-скин карточек (единая палитра со сценой плеера).
   final bool neon;
+  final double bottomInset;
 
-  const CategoryTab({super.key, this.neon = false});
+  const CategoryTab({super.key, this.neon = false, this.bottomInset = 0});
 
   @override
   State<CategoryTab> createState() => _CategoryTabState();
@@ -454,27 +455,49 @@ class _CategoryTabState extends State<CategoryTab> {
                     }).toList(),
                   ),
                 ),
-              const SizedBox(height: 8),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  children: [
-                    Text(
-                      '$_selected: ${tracks.length} из $total треков',
-                      style: TextStyle(color: AppTheme.textMuted, fontSize: 12),
-                    ),
-                    const Spacer(),
-                    Text(
-                      'фильтр: ${_ctxLabel(_selected)}',
-                      style: TextStyle(
-                        color: AppTheme.accentLight,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
+              if (!_genresMode) ...[
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${_ctxLabel(_selected)}: ${tracks.length} из $total треков',
+                          style: TextStyle(
+                            color: AppTheme.textMuted,
+                            fontSize: 12,
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                      if (tracks.isNotEmpty) ...[
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            foregroundColor: AppTheme.accentLight,
+                          ),
+                          onPressed: () => player.playFromPlaylist(tracks, 0),
+                          icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                          label: const Text(
+                            'Слушать',
+                            style: TextStyle(fontSize: 11),
+                          ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Перемешать категорию',
+                          onPressed: () => player.playShuffled(tracks),
+                          icon: Icon(
+                            Icons.shuffle_rounded,
+                            size: 17,
+                            color: AppTheme.accentCyan,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-              ),
+              ],
               const SizedBox(height: 8),
               if (_genresMode)
                 SingleChildScrollView(
@@ -517,22 +540,40 @@ class _CategoryTabState extends State<CategoryTab> {
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(
                     children: [
-                      Text(
-                        '$_selectedGenre: ${genreTracks.length} из $total треков',
-                        style: TextStyle(
-                          color: AppTheme.textMuted,
-                          fontSize: 12,
+                      Expanded(
+                        child: Text(
+                          '$_selectedGenre: ${genreTracks.length} из $total треков',
+                          style: TextStyle(
+                            color: AppTheme.textMuted,
+                            fontSize: 12,
+                          ),
                         ),
                       ),
-                      const Spacer(),
-                      Text(
-                        'один жанр на трек',
-                        style: TextStyle(
-                          color: AppTheme.accentLight,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
+                      if (genreTracks.isNotEmpty) ...[
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            foregroundColor: AppTheme.accentLight,
+                          ),
+                          onPressed: () =>
+                              player.playFromPlaylist(genreTracks, 0),
+                          icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                          label: const Text(
+                            'Слушать',
+                            style: TextStyle(fontSize: 11),
+                          ),
                         ),
-                      ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Перемешать жанр',
+                          onPressed: () => player.playShuffled(genreTracks),
+                          icon: Icon(
+                            Icons.shuffle_rounded,
+                            size: 17,
+                            color: AppTheme.accentCyan,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -577,7 +618,7 @@ class _CategoryTabState extends State<CategoryTab> {
           )
         else if (!_genresMode)
           SliverPadding(
-            padding: const EdgeInsets.only(bottom: 16),
+            padding: EdgeInsets.only(bottom: 16 + widget.bottomInset),
             sliver: SliverList.builder(
               itemCount: tracks.length,
               itemBuilder: (context, index) {
@@ -590,6 +631,7 @@ class _CategoryTabState extends State<CategoryTab> {
                     children: [
                       TrackTile(
                         track: track,
+                        neon: widget.neon,
                         isPlaying: isCurrent && player.isPlaying,
                         isCurrent: isCurrent,
                         onTap: () {
@@ -598,25 +640,27 @@ class _CategoryTabState extends State<CategoryTab> {
                       ),
                       if (manual)
                         Positioned(
-                          right: 22,
-                          top: 10,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppTheme.accent.withValues(
-                                alpha: AppTheme.accent.a * (0.9),
+                          right: 104,
+                          top: 8,
+                          child: IgnorePointer(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
                               ),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: const Text(
-                              'ручная',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 9,
-                                fontWeight: FontWeight.bold,
+                              decoration: BoxDecoration(
+                                color: AppTheme.accent.withValues(
+                                  alpha: AppTheme.accent.a * (0.9),
+                                ),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Text(
+                                'ручная',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
                             ),
                           ),
@@ -626,25 +670,27 @@ class _CategoryTabState extends State<CategoryTab> {
                           final g = player.genreForTrack(track.id);
                           if (g == null) return const SizedBox.shrink();
                           return Positioned(
-                            right: 22,
+                            right: 104,
                             bottom: 8,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: _surfaceColor.withValues(
-                                  alpha: _surfaceColor.a * (0.85),
+                            child: IgnorePointer(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
                                 ),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: _borderColor),
-                              ),
-                              child: Text(
-                                g,
-                                style: TextStyle(
-                                  color: AppTheme.textMuted,
-                                  fontSize: 9,
+                                decoration: BoxDecoration(
+                                  color: _surfaceColor.withValues(
+                                    alpha: _surfaceColor.a * (0.85),
+                                  ),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: _borderColor),
+                                ),
+                                child: Text(
+                                  g,
+                                  style: TextStyle(
+                                    color: AppTheme.textMuted,
+                                    fontSize: 9,
+                                  ),
                                 ),
                               ),
                             ),
@@ -689,7 +735,7 @@ class _CategoryTabState extends State<CategoryTab> {
           ),
         if (_genresMode && genreTracks.isNotEmpty)
           SliverPadding(
-            padding: const EdgeInsets.only(bottom: 16),
+            padding: EdgeInsets.only(bottom: 16 + widget.bottomInset),
             sliver: SliverList.builder(
               itemCount: genreTracks.length,
               itemBuilder: (context, index) {
@@ -702,6 +748,7 @@ class _CategoryTabState extends State<CategoryTab> {
                     children: [
                       TrackTile(
                         track: track,
+                        neon: widget.neon,
                         isPlaying: isCurrent && player.isPlaying,
                         isCurrent: isCurrent,
                         onTap: () {
@@ -709,36 +756,38 @@ class _CategoryTabState extends State<CategoryTab> {
                         },
                       ),
                       Positioned(
-                        right: 22,
-                        bottom: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: src == 'manual'
-                                ? AppTheme.accent.withValues(
-                                    alpha: AppTheme.accent.a * (0.9),
-                                  )
-                                : _surfaceColor.withValues(
-                                    alpha: _surfaceColor.a * (0.85),
-                                  ),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: _borderColor),
-                          ),
-                          child: Text(
-                            src == 'manual'
-                                ? '${player.primaryGenre(track)} • свой'
-                                : '${player.primaryGenre(track)} • $src',
-                            style: TextStyle(
+                        right: 104,
+                        top: 8,
+                        child: IgnorePointer(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
                               color: src == 'manual'
-                                  ? Colors.white
-                                  : AppTheme.textMuted,
-                              fontSize: 9,
-                              fontWeight: src == 'manual'
-                                  ? FontWeight.bold
-                                  : FontWeight.normal,
+                                  ? AppTheme.accent.withValues(
+                                      alpha: AppTheme.accent.a * (0.9),
+                                    )
+                                  : _surfaceColor.withValues(
+                                      alpha: _surfaceColor.a * (0.85),
+                                    ),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: _borderColor),
+                            ),
+                            child: Text(
+                              src == 'manual'
+                                  ? '${player.primaryGenre(track)} • свой'
+                                  : '${player.primaryGenre(track)} • $src',
+                              style: TextStyle(
+                                color: src == 'manual'
+                                    ? Colors.white
+                                    : AppTheme.textMuted,
+                                fontSize: 9,
+                                fontWeight: src == 'manual'
+                                    ? FontWeight.bold
+                                    : FontWeight.normal,
+                              ),
                             ),
                           ),
                         ),

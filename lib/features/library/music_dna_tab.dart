@@ -62,6 +62,97 @@ class _WeekBars extends StatelessWidget {
   }
 }
 
+/// Активность по 24 часам суток (00..23): 24 столбца с подсветкой пикового часа.
+class _HourBars extends StatelessWidget {
+  final List<int> hours;
+
+  const _HourBars({required this.hours});
+
+  @override
+  Widget build(BuildContext context) {
+    final safe = hours.length == 24 ? hours : List<int>.filled(24, 0);
+    var maxVal = 0;
+    var peakHour = -1;
+    for (var i = 0; i < 24; i++) {
+      if (safe[i] > maxVal) {
+        maxVal = safe[i];
+        peakHour = i;
+      }
+    }
+    final denom = maxVal > 0 ? maxVal : 1;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          height: 54,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: List.generate(24, (h) {
+              final count = safe[h];
+              final isPeak = h == peakHour && maxVal > 0;
+              final frac = count / denom;
+              return Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 1),
+                  child: Tooltip(
+                    message:
+                        '${h.toString().padLeft(2, '0')}:00 — $count прослуш.',
+                    child: Container(
+                      height: 50,
+                      alignment: Alignment.bottomCenter,
+                      decoration: BoxDecoration(
+                        color: AppTheme.surfaceLight,
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                      child: FractionallySizedBox(
+                        heightFactor: frac.clamp(0.05, 1.0),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: isPeak
+                                ? AppTheme.accentPink
+                                : (count > 0
+                                    ? AppTheme.accentCyan
+                                    : AppTheme.cardBorder),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            for (final label in const ['00', '06', '12', '18', '23'])
+              Text(
+                label,
+                style: TextStyle(color: AppTheme.textMuted, fontSize: 10),
+              ),
+          ],
+        ),
+        if (peakHour >= 0 && maxVal > 0) ...[
+          const SizedBox(height: 6),
+          Text(
+            'Пик активности: '
+            '${peakHour.toString().padLeft(2, '0')}:00–'
+            '${peakHour.toString().padLeft(2, '0')}:59 ($maxVal)',
+            style: TextStyle(
+              color: AppTheme.accentCyan,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
 /// Полоса жанра: название + доля от топа + число прослушиваний.
 /// Tap — запустить все треки жанра.
 class _GenreBar extends StatelessWidget {
@@ -147,8 +238,9 @@ class MusicDnaTab extends StatelessWidget {
 
   /// Neon-скин карточек (единая палитра со сценой плеера).
   final bool neon;
+  final double bottomInset;
 
-  const MusicDnaTab({super.key, this.neon = false});
+  const MusicDnaTab({super.key, this.neon = false, this.bottomInset = 0});
 
   @override
   Widget build(BuildContext context) {
@@ -215,7 +307,7 @@ class MusicDnaTab extends StatelessWidget {
     }
 
     return ListView(
-      padding: const EdgeInsets.only(bottom: 24),
+      padding: EdgeInsets.only(bottom: 24 + bottomInset),
       children: [
         // DNA header card
         Container(
@@ -314,6 +406,17 @@ class MusicDnaTab extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               _WeekBars(days: player.playsByWeekday),
+              const SizedBox(height: 14),
+              Text(
+                'Активность по часам (24 ч)',
+                style: TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              _HourBars(hours: player.playsByHour),
               const SizedBox(height: 14),
               Text(
                 'Жанры в прослушиваниях',

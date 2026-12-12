@@ -736,6 +736,75 @@ class SettingsScreen extends StatelessWidget {
             ),
           ),
 
+          const _SectionHeader('Профиль и данные'),
+
+          _SettingsCard(
+            child: SwitchListTile(
+              secondary: const _TileIcon(Icons.cloud_off_rounded),
+              title: Text(
+                'Только офлайн',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                ),
+              ),
+              subtitle: Text(
+                'Не запрашивать жанры в iTunes/MusicBrainz',
+                style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+              ),
+              value: player.offlineMetadataOnly,
+              activeTrackColor: AppTheme.accent,
+              onChanged: player.setOfflineMetadataOnly,
+            ),
+          ),
+
+          _SettingsCard(
+            child: ListTile(
+              leading: const _TileIcon(Icons.backup_rounded),
+              title: Text(
+                'Резервная копия профиля',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                ),
+              ),
+              subtitle: Text(
+                'Избранное, плейлисты, история, закладки, EQ и стиль',
+                style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+              ),
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: AppTheme.textMuted,
+              ),
+              onTap: () => _exportBackup(context, player, uiStyle, palette),
+            ),
+          ),
+
+          _SettingsCard(
+            child: ListTile(
+              leading: const _TileIcon(Icons.settings_backup_restore_rounded),
+              title: Text(
+                'Восстановить из копии',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                ),
+              ),
+              subtitle: Text(
+                'Из последнего файла или вставленного JSON',
+                style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+              ),
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: AppTheme.textMuted,
+              ),
+              onTap: () => _importBackup(context, player, uiStyle, palette),
+            ),
+          ),
+
           const _SectionHeader('Статистика'),
 
           _SettingsCard(
@@ -1722,6 +1791,147 @@ class SettingsScreen extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  static const String _backupFileName = 'neonwave_profile_backup.json';
+
+  Map<String, dynamic> _uiBackup(
+    UiStyleController uiStyle,
+    PaletteController palette,
+  ) =>
+      <String, dynamic>{
+        'style': uiStyle.style.name,
+        'cinematicTheme': uiStyle.cinematicTheme.name,
+        'paletteIndex': palette.index,
+        'paletteLight': palette.light,
+        if (palette.customEncoded != null)
+          'paletteCustom': palette.customEncoded,
+      };
+
+  Future<File> _backupFile() async {
+    final dir = await getApplicationDocumentsDirectory();
+    return File('${dir.path}/$_backupFileName');
+  }
+
+  Future<void> _exportBackup(
+    BuildContext context,
+    PlayerProvider player,
+    UiStyleController uiStyle,
+    PaletteController palette,
+  ) async {
+    final json = player.exportProfileBackup(ui: _uiBackup(uiStyle, palette));
+    String? savedPath;
+    try {
+      final file = await _backupFile();
+      await file.writeAsString(json, flush: true);
+      savedPath = file.path;
+    } catch (_) {}
+    await Clipboard.setData(ClipboardData(text: json));
+    if (!context.mounted) return;
+    showNeonSnack(
+      context,
+      savedPath != null
+          ? 'Копия сохранена и скопирована в буфер'
+          : 'Копия скопирована в буфер обмена',
+      icon: Icons.backup_rounded,
+      accent: AppTheme.accentGreen,
+    );
+  }
+
+  Future<void> _importBackup(
+    BuildContext context,
+    PlayerProvider player,
+    UiStyleController uiStyle,
+    PaletteController palette,
+  ) async {
+    final controller = TextEditingController();
+    String? fileJson;
+    try {
+      final file = await _backupFile();
+      if (await file.exists()) fileJson = await file.readAsString();
+    } catch (_) {}
+    if (!context.mounted) {
+      controller.dispose();
+      return;
+    }
+    final source = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: const Text('Восстановить профиль'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Данные объединяются с текущими: ничего не удаляется.',
+              style: TextStyle(color: AppTheme.textMuted, fontSize: 12),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: controller,
+              maxLines: 5,
+              minLines: 3,
+              decoration: const InputDecoration(
+                hintText: 'Вставьте JSON резервной копии',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Отмена'),
+          ),
+          if (fileJson != null)
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, fileJson),
+              child: const Text('Из файла'),
+            ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('Из текста'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (source == null || source.isEmpty || !context.mounted) return;
+    try {
+      final result = await player.importProfileBackup(source);
+      final ui = result.ui;
+      if (ui != null) {
+        final style = ui['style'];
+        for (final s in PlayerUIStyle.values) {
+          if (s.name == style) await uiStyle.setStyle(s);
+        }
+        final theme = ui['cinematicTheme'];
+        for (final t in CinematicThemeMode.values) {
+          if (t.name == theme) await uiStyle.setCinematicTheme(t);
+        }
+        palette.importBackup(
+          index: (ui['paletteIndex'] as num?)?.toInt(),
+          light: ui['paletteLight'] is bool ? ui['paletteLight'] as bool : null,
+          customEncoded: ui['paletteCustom'] as String?,
+        );
+      }
+      if (!context.mounted) return;
+      showNeonSnack(
+        context,
+        result.describe(),
+        icon: Icons.settings_backup_restore_rounded,
+        accent: AppTheme.accentGreen,
+      );
+    } on FormatException catch (e) {
+      if (!context.mounted) return;
+      showNeonSnack(
+        context,
+        e.message,
+        icon: Icons.error_outline_rounded,
+        accent: AppTheme.accentPink,
+      );
+    }
   }
 
   void _showCustomPalette(BuildContext context, PaletteController palette) {

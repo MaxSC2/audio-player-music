@@ -1,12 +1,41 @@
 # NeonWave — Единый реестр находок и работ
 
-Дата: 2026-11-30 · Ветки: `feat/v145-bugfixes-and-roadmap` (база `master` v144) · Последняя версия кода: **v145**
+Дата: 2026-12-12 · Ветки: `feat/mood-mixer-duplicate-confidence` · Последняя версия кода: **v1.1.312 (v147)**
 
 Это **единственный** список багов/задач. Всё, что уже проверено и найдено — здесь,
-чтобы не искать заново по коду. Рядом — `FUNCTIONAL_AUDIT.md`, `REVIEW_2026-11-30.md` и `DEVELOPMENT_PLAN_2026.md`.
+чтобы не искать заново по коду. Рядом — `FUNCTIONAL_AUDIT.md`, `REVIEW_2026-12-11.md` и `DEVELOPMENT_PLAN_2026.md`.
 
 Обозначения: `✅` сделано · `⬜` открыто · `⏳` требует проверки на устройстве.
 Приоритеты: **C** критично · **H** высоко · **M** средне · **L** низко.
+
+---
+
+## 0. v147 (1.1.312) — 10-полосный ручной эквалайзер, JSON-бэкап профиля, офлайн-метаданные, 24ч DNA, радио и Simple BottomNav
+
+| ID | Что сделано | Файлы |
+|---|---|---|
+| **F-EQ-10** | Полноценный 10-полосный ручной эквалайзер (`31..16k Hz`, `-12..+12 дБ`) с мастер-переключателем Вкл/Выкл (`setEqualizerEnabled`), пользовательским пресетом `Свой (Custom)` (`setCustomEqualizerGains`, `previewCustomEqualizerBand`), быстрым тумблером X-Boost, таймаутом 2 с на нативные каналы EQ и обёрткой `Material(type: transparency)` для строк пресетов | `providers/player_provider.dart`, `widgets/equalizer_dialog.dart` |
+| **F-BACKUP** | JSON-резервное копирование и восстановление профиля (`exportProfileBackup` / `importProfileBackup`): избранное (`favoriteKeys` + `favoriteIds`), плейлисты, история, закладки, ручные жанры, снимки очереди, настройки EQ/аудио, стиль UI и палитра (`PaletteController.importBackup`); объединение без потери существующих данных и защита от битого JSON | `providers/player_provider.dart`, `state/palette_controller.dart`, `features/settings/settings_screen.dart` |
+| **F-OFFLINE** | Переключатель «Только офлайн» (`offlineMetadataOnly`) в Настройках: отключает фоновые запросы жанров к iTunes/MusicBrainz; добавлен негативный кэш (`genre_negative_cache`) и rate-limit MusicBrainz `≤ 1 req/s` | `providers/player_provider.dart`, `features/settings/settings_screen.dart` |
+| **F-DNA-24H** | В `PlayerProvider` добавлен кэшируемый `playsByHour` (24 корзины), а в `MusicDnaTab` — 24-часовой график активности с подсветкой пикового часа | `providers/player_provider.dart`, `features/library/music_dna_tab.dart` |
+| **F-RADIO-UX** | В `RadioScreen` добавлено меню действий для избранных станций (переименовать локальную, переместить наверх, удалить) и кнопка «Остановить радио» на LIVE-панели | `features/radio/radio_screen.dart` |
+| **U-SIMPLE-NAV** | `SimpleHomeScreen` переведён на компактную нижнюю навигацию `LibraryBottomNav` (единый UX с `Cinematic`, `Neon`, `Cardwave`) | `features/home/simple/simple_home_screen.dart` |
+| **B-DISPOSE** | Добавлен флаг `_disposed` в `PlayerProvider._notify()`, исключающий вызов `notifyListeners()` из отложенного микротаска после `dispose()` | `providers/player_provider.dart` |
+| **тесты** | `flutter analyze --no-pub` — 0 замечаний; `flutter test --no-pub` — **214 из 214 тестов** проходят (35 файлов, включая `test/v147_eq_backup_offline_test.dart`) | `test/v147_eq_backup_offline_test.dart` |
+
+---
+
+## 0. v146 — живая смешанная очередь (Shuffle), паритет всех 5 стилей и экранов, файловая безопасность
+
+| ID | Что сделано | Файлы |
+|---|---|---|
+| **BUG-SHUFFLE-01** | Полностью переработан Shuffle: `_originalPlaylist` хранит исходный порядок, а `applyShuffle(true)` / `toggleShuffle()` синхронно переставляют сам `_playlist` (текущий трек на индекс `0`) и бесшовно пересобирают нативное окно `just_audio` (`_reconcileNativeWindowAroundCurrent` через `removeAudioSourceRange` + `insertAudioSources`) без прерывания звука; нативный gapless `autoAdvance` играет перемешанную очередь; `applyShuffle(false)` возвращает `_originalPlaylist`; `playShuffled` активирует `shuffleMode` во всех коллекциях | `providers/player_provider.dart`, `widgets/collection_cards.dart` |
+| **BUG-QUEUE-01** | В `QueueSheet` добавлены кнопки `Shuffle` (тап — вкл/выкл, long-press — перетасовать заново), `Очистить очередь` (`clearQueue`) и удаление отдельных строк (`removeFromQueue`); заголовок защищён `Expanded` на узких экранах `320×640` | `widgets/queue_sheet.dart` |
+| **BUG-UI-01/02** | Паритет 5 стилей: в `CinematicNowPlayingScreen` включён `fullControls: true` (`Shuffle` + `Repeat`) и кнопка `Очередь`; в `NeonNowPlayingScreen` добавлена кнопка `Очередь`; в `CardWaveNowPlayingScreen` добавлена кнопка `Функции плеера` (`PlayerFeatureRow` в шторке без роста высоты для `320×640`) и русифицированы заголовки; в `CoverFlowHomeScreen` / `CoverFlowNowPlayingScreen` добавлены `Очередь` и меню `⋮` (`TrackActionsSheet`); кнопка `Очередь` добавлена во все Home-экраны (`Simple`, `Neon`, `Cardwave`, `CoverFlow`); свайпы треков добавлены в `CinematicMiniPlayer` и `SimpleMiniPlayer` | `features/now_playing/**`, `features/home/**`, `features/mini_player/**` |
+| **BUG-BOOKMARK-01** | Добавлен `playTrackAtPosition(track, pos)` с ожиданием загрузки трека перед `seek`, исправлен сброс позиции закладок в `0:00` в `TrackBookmarksSheet` и «Моих моментах»; в шторку закладок добавлена кнопка `Добавить закладку`, в `EqualizerDialog` — `Сбросить (Flat)` и `Закрыть` | `providers/player_provider.dart`, `widgets/track_bookmarks_sheet.dart`, `widgets/equalizer_dialog.dart`, `features/library/library_tabs.dart` |
+| **BUG-PLAYLIST-01 & UX** | Создан экран папки `FolderDetailScreen` (`Слушать`, `Перемешать`, `В очередь`, `Скрыть папку`); в `PlaylistDetailScreen` добавлены удаление трека из плейлиста (`extraTrailing`), `Перемешать`, `В очередь`, поддержка `smart_*` подборок, `MiniPlayer` и `controller.dispose()`; исправлен регистрозависимый поиск в «Избранном»; добавлены быстрые панели `Слушать / Перемешать` и расширенный мультивыбор; исправлены `bottomInset` и вёрстка `CategoryTab` / `MusicDnaTab`; оживлены кнопки в `NeonCollectionScreen` и `SmartPlaylistsSheet` | `screens/folder_detail_screen.dart`, `screens/playlist_detail_screen.dart`, `screens/artist_detail_screen.dart`, `features/collection/neon_collection_screen.dart`, `features/library/**`, `widgets/track_tile.dart` |
+| **BUG-DATA-01..03 & CI** | Проверены исправления P1 из `REVIEW_2026-12-11.md` (`sameSource` в `MainActivity.kt`, `verifyCopies` для `PendingMoveEntry`, `needs: quality` в CI); дополнительно в `MediaHashCache` добавлена сверка микросекундного `mtime` файла на диске (`fileModifiedUs`) для инвалидации SHA-256 при in-place правке без `dateModified`, а в ручном переносе и карантине — фильтр обязательного 64-символьного SHA-256 перед удалением источников | `services/media_hash_cache.dart`, `features/library/media_organizer_screen.dart`, `providers/player_provider.dart` |
+| **тесты** | `flutter analyze --no-pub` — 0 замечаний; `flutter test --no-pub` — **209 из 209 тестов** проходят (34 тестовых файла, включая `test/v146_shuffle_and_ui_fixes_test.dart`) | `test/v146_shuffle_and_ui_fixes_test.dart` |
 
 ---
 
@@ -289,6 +318,7 @@
 
 | ID | Симптом | Причина / где | Как фиксить |
 |---|---|---|---|
+| **B24** | **Плавающий:** в стиле Neon после удаления текущего трека всё приложение однажды стало тёмным/чёрным; следующий трек слышно. Перезапуск не помог, пока воспроизведение продолжалось; после остановки музыки интерфейс появился. Повторить сразу не удалось | Версия приложения: **1.1.300**. Один подтверждённый эпизод; повтор без сбоя. Возможна зависимость от состояния устройства/плеера, причина не установлена. Не считать связь с визуализатором доказанной | При следующем эпизоде до остановки музыки снять `adb logcat` и Flutter diagnostics; записать модель Android, было ли выдано RECORD_AUDIO и тип удаления (системное подтверждение/без него). Затем повторить в другом стиле и сверить |
 | **B1** | **Shuffle — не shuffle.** Трек может сыграть дважды, пока не сыграют все; модульное смещение | `_playRandom()`: `index = microsecondsSinceEpoch % _playlist.length`, защита только от немедленного повтора | При включении shuffle — копия пула + Knuth shuffle, идти по ней; при исчерпании новый раунд |
 | **B2** | **Repeat-one: слышен хвост следующего трека** (~200–800 мс) | `_handleIndexEvent` ловит автопереход и делает `seek(0, index: back)` уже после старта следующего | Нативный `setLoopMode(LoopMode.one)`; ручной путь — фолбэк |
 | **B5** | ✅ v131: оптимистичный индекс пишется только под `if (req == _playReqSeq)` и после проверки границ очереди | `playAt()` | — |

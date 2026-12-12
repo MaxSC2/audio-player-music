@@ -17,6 +17,8 @@ class TrackBookmarksSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final player = context.watch<PlayerProvider>();
     final bookmarks = player.bookmarksFor(track.id);
+    final isCurrent = player.currentTrack?.id == track.id;
+    final currentPosMs = isCurrent ? player.position.inMilliseconds : 0;
 
     return SafeArea(
       top: false,
@@ -32,22 +34,53 @@ class TrackBookmarksSheet extends StatelessWidget {
               borderRadius: BorderRadius.circular(2),
             ),
           ),
-          Text(
-            'Закладки — ${track.title}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: AppTheme.textPrimary,
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              'Закладки — ${track.title}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: AppTheme.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppTheme.accent,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                onPressed: () {
+                  final pos = isCurrent ? player.position.inMilliseconds : 0;
+                  if (!player.bookmarksFor(track.id).contains(pos)) {
+                    player.toggleBookmark(track.id, pos);
+                  }
+                },
+                icon: const Icon(Icons.bookmark_add_rounded, size: 18),
+                label: Text(
+                  isCurrent
+                      ? 'Добавить закладку (${AudioTrack.formatDuration(currentPosMs)})'
+                      : 'Добавить закладку в начале (0:00)',
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
           if (bookmarks.isEmpty)
             Padding(
               padding: const EdgeInsets.all(24),
               child: Text(
-                'Нет закладок. Нажмите на иконку закладки во время трека.',
+                'Нет закладок. Нажмите кнопку выше или удерживайте иконку закладки в плеере.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: AppTheme.textMuted,
@@ -88,10 +121,12 @@ class TrackBookmarksSheet extends StatelessWidget {
                       },
                       tooltip: 'Удалить закладку',
                     ),
-                    onTap: () {
-                      player.playTrack(track);
-                      player.seek(Duration(milliseconds: ms));
+                    onTap: () async {
                       Navigator.of(ctx).pop();
+                      await player.playTrackAtPosition(
+                        track,
+                        Duration(milliseconds: ms),
+                      );
                     },
                   );
                 },

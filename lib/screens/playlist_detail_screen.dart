@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../features/mini_player/mini_player.dart';
+import '../features/now_playing/now_playing_route.dart';
 import '../models/audio_track.dart';
 import '../models/custom_playlist.dart';
 import '../providers/player_provider.dart';
@@ -46,6 +48,38 @@ class PlaylistDetailScreen extends StatelessWidget {
           createdAt: 0,
         );
         tracks = player.smartMostPlayed;
+      } else if (playlistId == 'smart_top_week') {
+        playlist = CustomPlaylist(
+          id: 'smart_top_week',
+          name: 'Топ недели',
+          trackIds: const [],
+          createdAt: 0,
+        );
+        tracks = player.smartTopWeek();
+      } else if (playlistId == 'smart_fresh') {
+        playlist = CustomPlaylist(
+          id: 'smart_fresh',
+          name: 'Свежее',
+          trackIds: const [],
+          createdAt: 0,
+        );
+        tracks = player.smartFresh();
+      } else if (playlistId == 'smart_skipped') {
+        playlist = CustomPlaylist(
+          id: 'smart_skipped',
+          name: 'Часто пропускаемые',
+          trackIds: const [],
+          createdAt: 0,
+        );
+        tracks = player.smartSkipped();
+      } else if (playlistId == 'smart_deep_cuts') {
+        playlist = CustomPlaylist(
+          id: 'smart_deep_cuts',
+          name: 'Неизведанное',
+          trackIds: const [],
+          createdAt: 0,
+        );
+        tracks = player.smartDeepCuts();
       }
     } else {
       final index = player.playlists.indexWhere((p) => p.id == playlistId);
@@ -80,8 +114,51 @@ class PlaylistDetailScreen extends StatelessWidget {
           ),
         ),
         actions: isSmart
-            ? null
+            ? [
+                if (tracks.isNotEmpty)
+                  IconButton(
+                    icon: Icon(
+                      Icons.playlist_play_rounded,
+                      color: AppTheme.accentCyan,
+                    ),
+                    tooltip: 'Добавить в очередь',
+                    onPressed: () async {
+                      await player.addManyToQueueNext(tracks);
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Добавлено в очередь: ${tracks.length}',
+                          ),
+                          duration: const Duration(seconds: 1),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    },
+                  ),
+              ]
             : [
+                if (tracks.isNotEmpty)
+                  IconButton(
+                    icon: Icon(
+                      Icons.playlist_play_rounded,
+                      color: AppTheme.accentCyan,
+                    ),
+                    tooltip: 'Добавить в очередь',
+                    onPressed: () async {
+                      await player.addManyToQueueNext(tracks);
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Добавлено в очередь: ${tracks.length}',
+                          ),
+                          duration: const Duration(seconds: 1),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    },
+                  ),
                 IconButton(
                   icon: Icon(
                     Icons.playlist_add_rounded,
@@ -164,6 +241,12 @@ class PlaylistDetailScreen extends StatelessWidget {
                 ),
               ],
       ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: MiniPlayer(
+          onExpand: () => Navigator.of(context).push(nowPlayingRoute()),
+        ),
+      ),
       body: Column(
         children: [
           // Header
@@ -216,26 +299,47 @@ class PlaylistDetailScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
                 if (tracks.isNotEmpty)
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      onPressed: () {
-                        player.playFromPlaylist(tracks, 0);
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppTheme.accent,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: () {
+                            player.playFromPlaylist(tracks, 0);
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.accent,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          icon: const Icon(Icons.play_arrow_rounded),
+                          label: const Text(
+                            'Слушать',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
                         ),
                       ),
-                      icon: const Icon(Icons.play_arrow_rounded),
-                      label: const Text(
-                        'Слушать плейлист',
-                        style: TextStyle(fontWeight: FontWeight.bold),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () {
+                            player.playShuffled(tracks);
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppTheme.textPrimary,
+                            side: BorderSide(color: AppTheme.cardBorder),
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          icon: const Icon(Icons.shuffle_rounded, size: 20),
+                          label: const Text('Перемешать'),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 if (!isSmart) ...[
                   const SizedBox(height: 8),
@@ -284,10 +388,36 @@ class PlaylistDetailScreen extends StatelessWidget {
                       final track = tracks[trackIndex];
                       final isCurrent = player.currentTrack?.id == track.id;
 
+                      final currentPlaylist = playlist;
                       return TrackTile(
                         track: track,
                         isPlaying: isCurrent && player.isPlaying,
                         isCurrent: isCurrent,
+                        extraTrailing: (!isSmart && currentPlaylist != null)
+                            ? IconButton(
+                                icon: Icon(
+                                  Icons.remove_circle_outline_rounded,
+                                  color: AppTheme.textMuted,
+                                  size: 20,
+                                ),
+                                tooltip: 'Убрать из плейлиста',
+                                onPressed: () {
+                                  player.removeFromPlaylist(
+                                    currentPlaylist.id,
+                                    track.id,
+                                  );
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        '«${track.title}» убран из плейлиста',
+                                      ),
+                                      duration: const Duration(seconds: 1),
+                                      behavior: SnackBarBehavior.floating,
+                                    ),
+                                  );
+                                },
+                              )
+                            : null,
                         onTap: () {
                           player.playFromPlaylist(tracks, trackIndex);
                         },
@@ -389,6 +519,7 @@ class PlaylistDetailScreen extends StatelessWidget {
         ],
       ),
     );
+    controller.dispose();
     if (name != null && name.isNotEmpty && context.mounted) {
       player.renamePlaylist(playlist.id, name);
     }

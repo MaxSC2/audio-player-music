@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../features/mini_player/mini_player.dart';
+import '../features/now_playing/now_playing_route.dart';
 import '../providers/player_provider.dart';
 import '../ui/theme.dart';
 import '../widgets/cached_artwork.dart';
@@ -34,6 +36,35 @@ class ArtistDetailScreen extends StatelessWidget {
             fontSize: 18,
             fontWeight: FontWeight.bold,
           ),
+        ),
+        actions: [
+          if (tracks.isNotEmpty)
+            IconButton(
+              tooltip: 'Добавить в очередь',
+              icon: Icon(
+                Icons.playlist_play_rounded,
+                color: AppTheme.accentCyan,
+              ),
+              onPressed: () async {
+                await player.addManyToQueueNext(tracks);
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      'Добавлено в очередь: ${tracks.length}',
+                    ),
+                    duration: const Duration(seconds: 1),
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: MiniPlayer(
+          onExpand: () => Navigator.of(context).push(nowPlayingRoute()),
         ),
       ),
       body: Column(
@@ -133,8 +164,7 @@ class ArtistDetailScreen extends StatelessWidget {
                   Expanded(
                     child: OutlinedButton.icon(
                       onPressed: () {
-                        final shuffled = List.of(tracks)..shuffle();
-                        player.playFromPlaylist(shuffled, 0);
+                        player.playShuffled(tracks);
                       },
                       style: OutlinedButton.styleFrom(
                         foregroundColor: AppTheme.textPrimary,

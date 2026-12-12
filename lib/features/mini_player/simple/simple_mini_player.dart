@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../../models/audio_track.dart';
 import '../../../providers/player_provider.dart';
@@ -49,9 +51,20 @@ class SimpleMiniPlayer extends StatelessWidget {
         ),
         child: Material(
           color: Colors.transparent,
-          child: InkWell(
-            onTap: onExpand,
-            borderRadius: BorderRadius.circular(20),
+          child: GestureDetector(
+            onHorizontalDragEnd: (details) {
+              final v = details.primaryVelocity ?? 0;
+              if (v <= -320) {
+                HapticFeedback.lightImpact();
+                unawaited(player.next());
+              } else if (v >= 320) {
+                HapticFeedback.lightImpact();
+                unawaited(player.previous(restartCurrent: false));
+              }
+            },
+            child: InkWell(
+              onTap: onExpand,
+              borderRadius: BorderRadius.circular(20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -207,6 +220,7 @@ class SimpleMiniPlayer extends StatelessWidget {
                   ),
                 ),
               ],
+            ),
             ),
           ),
         ),

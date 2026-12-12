@@ -11,6 +11,7 @@ import '../../mini_player/mini_player.dart';
 import '../../now_playing/cinematic/cinematic_player_body.dart';
 import '../../now_playing/now_playing_route.dart';
 import '../../settings/settings_screen.dart';
+import '../../../widgets/queue_sheet.dart';
 import '../../../core/debug_log.dart';
 
 /// Neon home: библиотека отдельным экраном, внизу мини-плеер,
@@ -158,6 +159,23 @@ class _NeonHomeScreenState extends State<NeonHomeScreen>
                                 ),
                               ),
                               builder: (_) => const PersonalDJSheet(),
+                            );
+                          },
+                        ),
+                        _TopIcon(
+                          icon: Icons.queue_music_rounded,
+                          tooltip: 'Очередь',
+                          onTap: () {
+                            showModalBottomSheet<void>(
+                              context: context,
+                              backgroundColor: const Color(0xFF101014),
+                              isScrollControlled: true,
+                              shape: const RoundedRectangleBorder(
+                                borderRadius: BorderRadius.vertical(
+                                  top: Radius.circular(24),
+                                ),
+                              ),
+                              builder: (_) => const QueueSheet(),
                             );
                           },
                         ),

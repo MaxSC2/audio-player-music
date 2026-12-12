@@ -10,6 +10,7 @@ import '../../../widgets/marquee_text.dart';
 import '../../../widgets/player_feature_row.dart';
 import '../../../widgets/seek_slider.dart';
 import '../../../widgets/three_d_background.dart';
+import '../../../widgets/track_actions_sheet.dart';
 import '../../../core/debug_log.dart';
 
 class CoverFlowNowPlayingScreen extends StatefulWidget {
@@ -146,6 +147,15 @@ class _CoverFlowNowPlayingScreenState extends State<CoverFlowNowPlayingScreen> {
                       ),
                       onPressed: player.toggleFavoriteCurrent,
                       tooltip: 'В избранное',
+                    ),
+                    IconButton(
+                      icon: Icon(
+                        Icons.more_vert_rounded,
+                        color: AppTheme.textSecondary,
+                        size: 22,
+                      ),
+                      onPressed: () => TrackActionsSheet.show(context, track),
+                      tooltip: 'Действия с треком',
                     ),
                   ],
                 ),

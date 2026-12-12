@@ -121,6 +121,7 @@ Future<AcousticScanReport?> scanAcousticDuplicates({
           durationMs: durationMs,
           size: track.size ?? 0,
           dateAdded: track.dateAdded ?? 0,
+          dateModified: track.dateModified,
           savedAt: DateTime.now().millisecondsSinceEpoch,
         );
         if (entry.isUsable) {

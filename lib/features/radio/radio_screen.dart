@@ -173,6 +173,105 @@ class _RadioScreenState extends State<RadioScreen> {
     return _favorites.any((item) => item.url == station.url);
   }
 
+  Future<void> _showStationMenu(RadioStation station) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: AppTheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.play_arrow_rounded),
+              title: const Text('Слушать'),
+              onTap: () => Navigator.pop(sheetContext, 'play'),
+            ),
+            if (station.isLocal)
+              ListTile(
+                leading: const Icon(Icons.edit_rounded),
+                title: const Text('Переименовать'),
+                onTap: () => Navigator.pop(sheetContext, 'rename'),
+              ),
+            ListTile(
+              leading: const Icon(Icons.vertical_align_top_rounded),
+              title: const Text('Переместить наверх'),
+              onTap: () => Navigator.pop(sheetContext, 'top'),
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.delete_outline_rounded,
+                color: AppTheme.accentPink,
+              ),
+              title: Text(
+                'Удалить из избранного',
+                style: TextStyle(color: AppTheme.accentPink),
+              ),
+              onTap: () => Navigator.pop(sheetContext, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'play':
+        await _play(station);
+      case 'top':
+        setState(() {
+          _favorites = <RadioStation>[
+            station,
+            ..._favorites.where((item) => item.url != station.url),
+          ];
+        });
+        await _store.saveFavorites(_favorites);
+      case 'delete':
+        await _toggleFavorite(station);
+      case 'rename':
+        await _renameStation(station);
+    }
+  }
+
+  Future<void> _renameStation(RadioStation station) async {
+    final controller = TextEditingController(text: station.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: const Text('Переименовать станцию'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Название'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('Сохранить'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (!mounted || name == null || name.isEmpty) return;
+    final renamed = RadioStation.local(name: name, url: station.url);
+    if (renamed == null) return;
+    setState(() {
+      _favorites = <RadioStation>[
+        for (final item in _favorites)
+          item.url == station.url ? renamed : item,
+      ];
+    });
+    await _store.saveFavorites(_favorites);
+  }
+
   bool _isCurrent(RadioStation station) {
     final player = context.watch<PlayerProvider>();
     return player.isLiveStream && player.currentTrack?.uri == station.url;
@@ -479,6 +578,7 @@ class _RadioScreenState extends State<RadioScreen> {
           current: _isCurrent(station),
           onTap: () => _play(station),
           onFavorite: () => _toggleFavorite(station),
+          onMore: () => _showStationMenu(station),
         );
       },
     );
@@ -592,6 +692,15 @@ class _RadioScreenState extends State<RadioScreen> {
               size: 34,
             ),
           ),
+          IconButton(
+            onPressed: () => unawaited(player.clearQueue()),
+            tooltip: 'Остановить радио',
+            icon: Icon(
+              Icons.stop_circle_outlined,
+              color: AppTheme.textSecondary,
+              size: 30,
+            ),
+          ),
         ],
       ),
     );
@@ -611,6 +720,7 @@ class _StationTile extends StatelessWidget {
   final bool current;
   final VoidCallback onTap;
   final VoidCallback onFavorite;
+  final VoidCallback? onMore;
 
   const _StationTile({
     required this.station,
@@ -618,6 +728,7 @@ class _StationTile extends StatelessWidget {
     required this.current,
     required this.onTap,
     required this.onFavorite,
+    this.onMore,
   });
 
   @override
@@ -690,7 +801,19 @@ class _StationTile extends StatelessWidget {
                 color: current ? AppTheme.accentGreen : AppTheme.textSecondary,
                 size: 26,
               ),
-              const SizedBox(width: 6),
+              if (onMore != null)
+                IconButton(
+                  onPressed: onMore,
+                  tooltip: 'Действия',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    Icons.more_vert_rounded,
+                    color: AppTheme.textMuted,
+                    size: 20,
+                  ),
+                )
+              else
+                const SizedBox(width: 6),
             ],
           ),
         ),

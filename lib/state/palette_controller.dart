@@ -209,6 +209,7 @@ class PaletteController extends ChangeNotifier {
   int get index => _index;
   bool get isCustom => _index < 0;
   bool get light => _light;
+  String? get customEncoded => _custom?.encode();
   PaletteColors get active =>
       isCustom ? (_custom ?? presets.first) : presets[_index];
 
@@ -331,6 +332,37 @@ class PaletteController extends ChangeNotifier {
     _custom = null;
     _index = 0;
     _modeTouched = true;
+    _persist();
+    _apply();
+  }
+
+  /// Восстанавливает палитру и режим темы из JSON-бэкапа профиля.
+  void importBackup({
+    int? index,
+    bool? light,
+    String? customEncoded,
+  }) {
+    if (customEncoded != null && customEncoded.isNotEmpty) {
+      try {
+        _custom = PaletteColors.decode(customEncoded);
+      } catch (_) {}
+    }
+    if (index != null) {
+      if (index == -1 && _custom != null) {
+        _index = -1;
+      } else if (index >= 0 && index < presets.length) {
+        _index = index;
+      }
+      _modeTouched = true;
+    }
+    if (light != null) {
+      _light = light;
+      _lightTouched = true;
+      try {
+        _prefs?.setBool(_themeKey, light);
+      } catch (_) {}
+      _rescue?.set(_themeKey, light);
+    }
     _persist();
     _apply();
   }

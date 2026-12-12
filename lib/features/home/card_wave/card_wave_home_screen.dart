@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../../models/display_names.dart';
 import '../../../providers/player_provider.dart';
 import '../../../ui/theme.dart';
+import '../../../widgets/queue_sheet.dart';
 import '../../library/library_bottom_nav.dart';
 import '../../library/library_tabs.dart';
 import '../../library/personal_dj_sheet.dart';
@@ -111,11 +113,11 @@ class _CardWaveHomeScreenState extends State<CardWaveHomeScreen>
             ),
             SizedBox(height: 2),
             Text(
-              'YOUR MUSIC DECK',
+              'ВАША МУЗЫКАЛЬНАЯ КОЛОДА',
               style: TextStyle(
                 color: cardWaveMuted,
                 fontSize: 9,
-                letterSpacing: 2.0,
+                letterSpacing: 1.8,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -134,6 +136,20 @@ class _CardWaveHomeScreenState extends State<CardWaveHomeScreen>
                 borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
               ),
               builder: (_) => const PersonalDJSheet(),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Очередь',
+            icon: const Icon(Icons.layers_rounded),
+            color: cardWaveGold,
+            onPressed: () => showModalBottomSheet<void>(
+              context: context,
+              backgroundColor: cardWaveBg,
+              isScrollControlled: true,
+              shape: const RoundedRectangleBorder(
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+              builder: (_) => const QueueSheet(),
             ),
           ),
           IconButton(
@@ -161,7 +177,7 @@ class _CardWaveHomeScreenState extends State<CardWaveHomeScreen>
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
-                      'THE COLLECTION',
+                      'КОЛЛЕКЦИЯ',
                       style: TextStyle(
                         color: cardWaveGold,
                         fontSize: 11,
@@ -171,7 +187,7 @@ class _CardWaveHomeScreenState extends State<CardWaveHomeScreen>
                     ),
                   ),
                   Text(
-                    '${player.count} TRACKS',
+                    DisplayNames.tracks(player.count).toUpperCase(),
                     style: const TextStyle(
                       color: Color(0xFF8E887C),
                       fontSize: 10,

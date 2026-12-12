@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -116,6 +118,13 @@ class MainActivity : AudioServiceActivity() {
                 "cancelOrganizer" -> {
                     organizerCancelRequested = true
                     result.success(true)
+                }
+                "verifyOrganizerCopies" -> {
+                    val files = call.argument<List<*>>("files").orEmpty()
+                    Thread {
+                        val valid = verifyOrganizerCopies(files)
+                        runOnUiThread { result.success(valid) }
+                    }.start()
                 }
                 "writeQuarantineManifest" -> {
                     val treeUri = call.argument<String>("treeUri")
@@ -456,9 +465,21 @@ class MainActivity : AudioServiceActivity() {
         }
         var done = 0
         var bytesDone = 0L
+        val sourceMediaUris by lazy {
+            rawFiles.map { raw ->
+                val item = raw as? Map<*, *> ?: return@map null
+                val id = (item["id"] as? Number)?.toLong() ?: return@map null
+                getMediaUri(id, item["path"] as? String)
+            }
+        }
+        val sourceIdentities by lazy {
+            rawFiles.map { (it as? Map<*, *>)?.let(::sourceIdentity) }
+        }
+        val sourceMediaUriSet by lazy { sourceMediaUris.toSet() }
+        val sourceIdentitySet by lazy { sourceIdentities.toSet() }
         sendOrganizerProgress(0, total, "", 0L, totalBytes)
 
-        for (raw in rawFiles) {
+        for ((index, raw) in rawFiles.withIndex()) {
             if (organizerCancelRequested) break
             val item = raw as? Map<*, *> ?: continue
             val id = (item["id"] as? Number)?.toLong() ?: -1L
@@ -468,17 +489,32 @@ class MainActivity : AudioServiceActivity() {
             val expectedSize = (item["size"] as? Number)?.toLong() ?: 0L
             val sanitized = sanitizeName(rawName)
 
-            // Идемпотентность: файл с тем же именем и размером уже в папке.
-            // Повторный скан не должен создавать «копию копии». Но имя+размер
-            // не доказывают совпадение, поэтому для пропуска сверяем SHA-256.
+            // SAF и MediaStore могут ссылаться на один файл разными URI.
+            // В обработанную партию попадают только независимые копии.
             val existingMatch = existing[sanitized.lowercase()]
+            val existingIdentity = existingMatch?.let { documentIdentity(it.uri) }
+            val existingMediaUri = existingMatch?.let { mediaUriForDocument(it.uri) }
+            val sameSource = (existingIdentity != null &&
+                existingIdentity == sourceIdentities[index]) ||
+                (existingMediaUri != null && existingMediaUri == sourceMediaUris[index])
+            if (sameSource) {
+                failed.add(mapOf("id" to id, "name" to sanitized,
+                    "error" to "Источник уже находится в папке назначения"))
+                done++
+                sendOrganizerProgress(done, total, sanitized, bytesDone, totalBytes)
+                continue
+            }
             if (expectedSize > 0 && existingMatch != null &&
-                existingMatch.size == expectedSize
+                existingMatch.size == expectedSize && existingIdentity != null &&
+                null !in sourceIdentitySet && existingIdentity !in sourceIdentitySet &&
+                (existingMediaUri == null || existingMediaUri !in sourceMediaUriSet)
             ) {
                 var sourceHash: ByteArray? = null
                 val sameContent = try {
                     sourceHash = digestOfSource(item)
                     digestOf(existingMatch.uri).contentEquals(sourceHash)
+                } catch (_: OrganizerCancelled) {
+                    break
                 } catch (_: Exception) {
                     false
                 }
@@ -507,8 +543,10 @@ class MainActivity : AudioServiceActivity() {
 
             val displayName = uniqueName(sanitized, existing)
             var destination: Uri? = null
+            var bytes = 0L
 
             try {
+                checkOrganizerCancelled()
                 val created = DocumentsContract.createDocument(
                     contentResolver,
                     parentUri,
@@ -518,7 +556,6 @@ class MainActivity : AudioServiceActivity() {
                 destination = created
 
                 val sourceDigest = MessageDigest.getInstance("SHA-256")
-                var bytes = 0L
                 var lastReport = 0L
                 val input = openSource(item)
                     ?: throw IllegalStateException("Нет доступа к источнику")
@@ -528,6 +565,7 @@ class MainActivity : AudioServiceActivity() {
                     output.use { target ->
                         val buffer = ByteArray(128 * 1024)
                         while (true) {
+                            checkOrganizerCancelled()
                             val read = source.read(buffer)
                             if (read <= 0) break
                             target.write(buffer, 0, read)
@@ -555,6 +593,7 @@ class MainActivity : AudioServiceActivity() {
                 if (!digestOf(created).contentEquals(sourceHash)) {
                     throw IllegalStateException("SHA-256 копии не совпал")
                 }
+                checkOrganizerCancelled()
 
                 existing[displayName.lowercase()] =
                     ExistingChild(displayName, bytes, created)
@@ -576,6 +615,8 @@ class MainActivity : AudioServiceActivity() {
                     } catch (_: Exception) {
                     }
                 }
+                bytesDone -= bytes
+                if (e is OrganizerCancelled) break
                 failed.add(
                     mapOf(
                         "id" to id,
@@ -806,13 +847,78 @@ class MainActivity : AudioServiceActivity() {
         return null
     }
 
-    private fun digestOf(uri: Uri): ByteArray {
+    private class OrganizerCancelled : Exception()
+
+    private fun checkOrganizerCancelled() {
+        if (organizerCancelRequested) throw OrganizerCancelled()
+    }
+
+    private fun documentIdentity(uri: Uri): Pair<Long, Long>? = try {
+        contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+            val stat = Os.fstat(descriptor.fileDescriptor)
+            if (OsConstants.S_ISREG(stat.st_mode)) stat.st_dev to stat.st_ino else null
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun mediaUriForDocument(uri: Uri): Uri? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        return try {
+            val media = MediaStore.getMediaUri(this, uri) ?: return null
+            getMediaUri(ContentUris.parseId(media), null)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun sourceIdentity(item: Map<*, *>): Pair<Long, Long>? {
+        val uri = (item["uri"] as? String)?.takeIf { it.isNotEmpty() }
+        if (uri != null) return documentIdentity(Uri.parse(uri))
+        val path = (item["path"] as? String)?.takeIf { it.isNotEmpty() } ?: return null
+        return try {
+            val stat = Os.stat(path)
+            if (OsConstants.S_ISREG(stat.st_mode)) stat.st_dev to stat.st_ino else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun verifyOrganizerCopies(files: List<*>): List<Long> {
+        val sources = files.filterIsInstance<Map<*, *>>().mapNotNull { item ->
+            val id = (item["id"] as? Number)?.toLong() ?: return@mapNotNull null
+            val source = getMediaUri(id, item["path"] as? String) ?: return@mapNotNull null
+            Triple(id, source, item)
+        }
+        val identities = sources.map { documentIdentity(it.second) }.toSet()
+        val sourceUris = sources.map { it.second }.toSet()
+        return sources.mapNotNull { (id, source, item) ->
+            val copy = (item["copyUri"] as? String)?.takeIf { it.isNotEmpty() }
+                ?.let(Uri::parse) ?: return@mapNotNull null
+            val expected = item["sha256"] as? String ?: return@mapNotNull null
+            try {
+                val identity = documentIdentity(copy)
+                val mediaUri = mediaUriForDocument(copy)
+                if (identity == null || null in identities || identity in identities ||
+                    (mediaUri != null && mediaUri in sourceUris)
+                ) return@mapNotNull null
+                if (digestOf(copy, cancellable = false).toHex() == expected &&
+                    digestOf(source, cancellable = false).toHex() == expected
+                ) id else null
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    private fun digestOf(uri: Uri, cancellable: Boolean = true): ByteArray {
         val digest = MessageDigest.getInstance("SHA-256")
         val input = contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("Копия недоступна для проверки")
         input.use { source ->
             val buffer = ByteArray(128 * 1024)
             while (true) {
+                if (cancellable) checkOrganizerCancelled()
                 val read = source.read(buffer)
                 if (read <= 0) break
                 digest.update(buffer, 0, read)
@@ -828,6 +934,7 @@ class MainActivity : AudioServiceActivity() {
         input.use { source ->
             val buffer = ByteArray(128 * 1024)
             while (true) {
+                checkOrganizerCancelled()
                 val read = source.read(buffer)
                 if (read <= 0) break
                 digest.update(buffer, 0, read)

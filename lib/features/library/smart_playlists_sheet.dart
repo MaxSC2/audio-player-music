@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../models/audio_track.dart';
 import '../../providers/player_provider.dart';
+import '../../screens/playlist_detail_screen.dart';
 import '../../ui/theme.dart';
 
 /// Умные автоплейлисты (P1): готовые подборки на основе реального
@@ -70,6 +71,9 @@ class SmartPlaylistsSheet extends StatelessWidget {
                   title: 'Топ недели',
                   subtitle: 'Что вы слушали больше всего за 7 дней',
                   tracks: player.smartTopWeek(),
+                  onOpen: () => _openSmart(context, 'smart_top_week'),
+                  onShuffle: () =>
+                      _shuffleSmart(context, player, player.smartTopWeek()),
                   onPlay: (t) =>
                       _playSmart(context, player, player.smartTopWeek(), t),
                 ),
@@ -80,6 +84,9 @@ class SmartPlaylistsSheet extends StatelessWidget {
                   title: 'Свежее',
                   subtitle: 'Недавно добавленные, которые почти не слушали',
                   tracks: player.smartFresh(),
+                  onOpen: () => _openSmart(context, 'smart_fresh'),
+                  onShuffle: () =>
+                      _shuffleSmart(context, player, player.smartFresh()),
                   onPlay: (t) =>
                       _playSmart(context, player, player.smartFresh(), t),
                 ),
@@ -90,6 +97,9 @@ class SmartPlaylistsSheet extends StatelessWidget {
                   title: 'Часто пропускаемые',
                   subtitle: 'Треки, которые вы чаще всего переключали',
                   tracks: player.smartSkipped(),
+                  onOpen: () => _openSmart(context, 'smart_skipped'),
+                  onShuffle: () =>
+                      _shuffleSmart(context, player, player.smartSkipped()),
                   onPlay: (t) =>
                       _playSmart(context, player, player.smartSkipped(), t),
                 ),
@@ -100,6 +110,9 @@ class SmartPlaylistsSheet extends StatelessWidget {
                   title: 'Неизведанное',
                   subtitle: 'Треки, которые вы ни разу не слушали',
                   tracks: player.smartDeepCuts(),
+                  onOpen: () => _openSmart(context, 'smart_deep_cuts'),
+                  onShuffle: () =>
+                      _shuffleSmart(context, player, player.smartDeepCuts()),
                   onPlay: (t) =>
                       _playSmart(context, player, player.smartDeepCuts(), t),
                 ),
@@ -109,6 +122,27 @@ class SmartPlaylistsSheet extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  void _openSmart(BuildContext context, String playlistId) {
+    final nav = Navigator.of(context);
+    nav.pop();
+    nav.push(
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(name: 'PlaylistDetail'),
+        builder: (_) => PlaylistDetailScreen(playlistId: playlistId),
+      ),
+    );
+  }
+
+  void _shuffleSmart(
+    BuildContext context,
+    PlayerProvider player,
+    List<AudioTrack> list,
+  ) {
+    if (list.isEmpty) return;
+    player.playShuffled(list);
+    Navigator.of(context).pop();
   }
 
   void _playSmart(BuildContext context, PlayerProvider player,
@@ -127,6 +161,8 @@ class _SmartCard extends StatelessWidget {
   final String subtitle;
   final List<AudioTrack> tracks;
   final void Function(AudioTrack) onPlay;
+  final VoidCallback onOpen;
+  final VoidCallback onShuffle;
 
   const _SmartCard({
     required this.icon,
@@ -135,6 +171,8 @@ class _SmartCard extends StatelessWidget {
     required this.subtitle,
     required this.tracks,
     required this.onPlay,
+    required this.onOpen,
+    required this.onShuffle,
   });
 
   @override
@@ -163,26 +201,41 @@ class _SmartCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        style: TextStyle(
-                          color: AppTheme.textPrimary,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onOpen,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: TextStyle(
+                            color: AppTheme.textPrimary,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        subtitle,
-                        style: TextStyle(
-                          color: AppTheme.textMuted,
-                          fontSize: 11.5,
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          style: TextStyle(
+                            color: AppTheme.textMuted,
+                            fontSize: 11.5,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Перемешать',
+                  onPressed: tracks.isEmpty ? null : onShuffle,
+                  icon: Icon(
+                    Icons.shuffle_rounded,
+                    color: tracks.isEmpty
+                        ? AppTheme.textMuted
+                        : AppTheme.textSecondary,
+                    size: 20,
                   ),
                 ),
                 Material(
@@ -255,11 +308,25 @@ class _SmartCard extends StatelessWidget {
                   ),
                 )),
           if (tracks.length > 3)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 2, 16, 12),
-              child: Text(
-                'ещё ${tracks.length - 3}…',
-                style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
+            InkWell(
+              onTap: onOpen,
+              borderRadius: const BorderRadius.vertical(
+                bottom: Radius.circular(18),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: Row(
+                  children: [
+                    Text(
+                      'Показать все (${tracks.length}) ›',
+                      style: TextStyle(
+                        color: AppTheme.accentLight,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
         ],

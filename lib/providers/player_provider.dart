@@ -33,6 +33,37 @@ import 'package:http/http.dart' as http;
 
 export '../models/recommendation_types.dart';
 
+/// Итог импорта JSON-бэкапа профиля.
+class ProfileImportResult {
+  const ProfileImportResult({
+    this.favorites = 0,
+    this.playlists = 0,
+    this.history = 0,
+    this.bookmarks = 0,
+    this.ui,
+  });
+
+  final int favorites;
+  final int playlists;
+  final int history;
+  final int bookmarks;
+
+  /// Настройки интерфейса (стиль, палитра) — применяет UI-слой.
+  final Map<String, dynamic>? ui;
+
+  String describe() {
+    final parts = <String>[
+      if (favorites > 0) 'избранное +$favorites',
+      if (playlists > 0) 'плейлисты +$playlists',
+      if (history > 0) 'история +$history',
+      if (bookmarks > 0) 'закладки +$bookmarks',
+    ];
+    return parts.isEmpty
+        ? 'Настройки восстановлены, новых записей нет'
+        : parts.join(' · ');
+  }
+}
+
 /// Applies the learned per-track correction to the user's base volume.
 /// X-Boost is intentionally excluded here because it is applied separately by
 /// AndroidLoudnessEnhancer; combining both paths would double-apply gain.
@@ -216,6 +247,7 @@ class PlayerProvider extends ChangeNotifier {
   Timer? _autoOrganizerTimer;
 
   List<AudioTrack> _playlist = [];
+  List<AudioTrack> _originalPlaylist = const [];
 
   /// Трек, который пользователь попросил доиграть после добавления в
   /// игнор-лист. Его убираем из очереди только после завершения.
@@ -393,6 +425,25 @@ class PlayerProvider extends ChangeNotifier {
   double _baseVolumeMark = -1; // эталон: громкость в начале текущего трека
 
   String _equalizerPreset = 'Flat (Стандарт)';
+  bool _equalizerEnabled = true;
+  List<double> _customEqGains = List<double>.filled(10, 0.0);
+  bool _offlineMetadataOnly = false;
+  final Set<int> _genreNegativeCache = <int>{};
+  DateTime? _lastMusicBrainzCallAt;
+
+  static const String customEqPresetName = 'Свой (Custom)';
+  static const List<String> eqBandLabels = <String>[
+    '31',
+    '62',
+    '125',
+    '250',
+    '500',
+    '1k',
+    '2k',
+    '4k',
+    '8k',
+    '16k',
+  ];
 
   bool _resumePlayback = false;
   DateTime _lastPersist = DateTime.fromMillisecondsSinceEpoch(0);
@@ -453,13 +504,15 @@ class PlayerProvider extends ChangeNotifier {
   /// playAt + indexEvent + togglePlay) схлопываются в ОДНО notifyListeners.
   /// Это убирает «шторм» пересборок всего дерева при бурст-событиях.
   bool _notifyScheduled = false;
+  bool _disposed = false;
   void _notify([String source = 'other']) {
     _notifySources[source] = (_notifySources[source] ?? 0) + 1;
-    if (debugNoNotify) return;
+    if (debugNoNotify || _disposed) return;
     if (_notifyScheduled) return; // в этом кадре уже запланировано
     _notifyScheduled = true;
     scheduleMicrotask(() {
       _notifyScheduled = false;
+      if (_disposed) return;
       // ВАЖНО: именно notifyListeners() (оверрайд со счётчиком),
       // а не _notify — иначе бесконечная рекурсия.
       notifyListeners();
@@ -752,6 +805,11 @@ class PlayerProvider extends ChangeNotifier {
       _finishIgnoredTrackId = currentId;
       if (kept.length == _playlist.length) return;
       _playlist = kept;
+      if (_originalPlaylist.isNotEmpty) {
+        _originalPlaylist = _originalPlaylist
+            .where((track) => !hidden.contains(track.id) || track.id == currentId)
+            .toList(growable: false);
+      }
       _currentIndex = index;
       await _rebuildPlaylist();
       _notify('ignoreRulesQueue');
@@ -767,6 +825,11 @@ class PlayerProvider extends ChangeNotifier {
       _repeatB = null;
     }
     _playlist = filtered;
+    if (_originalPlaylist.isNotEmpty) {
+      _originalPlaylist = _originalPlaylist
+          .where((track) => !hidden.contains(track.id))
+          .toList(growable: false);
+    }
     if (filtered.isEmpty) {
       _currentIndex = -1;
       _duration = Duration.zero;
@@ -808,13 +871,17 @@ class PlayerProvider extends ChangeNotifier {
         ? -1
         : next.indexWhere((track) => track.id == currentId);
     _playlist = next;
+    if (_originalPlaylist.isNotEmpty) {
+      _originalPlaylist = _originalPlaylist
+          .where((track) => track.id != id)
+          .toList(growable: false);
+    }
     _currentIndex = index >= 0 ? index : (next.isEmpty ? -1 : 0);
     if (_currentIndex >= 0 && _currentIndex < next.length) {
       _duration = Duration(milliseconds: next[_currentIndex].duration);
     } else {
       _duration = Duration.zero;
     }
-    if (_shuffleMode) _rebuildShuffleOrder();
     await _rebuildPlaylist();
     _notify('ignoreRulesQueue');
   }
@@ -873,9 +940,17 @@ class PlayerProvider extends ChangeNotifier {
   Duration? get repeatB => _repeatB;
   bool get repeatABActive => _repeatA != null && _repeatB != null;
   String get equalizerPreset => _equalizerPreset;
+  bool get equalizerEnabled => _equalizerEnabled;
+  List<double> get customEqualizerGains =>
+      List<double>.unmodifiable(_customEqGains);
+  List<double> get activeEqualizerGains =>
+      _equalizerPreset == customEqPresetName
+          ? List<double>.from(_customEqGains)
+          : eqGainsFor(_equalizerPreset);
   List<CustomPlaylist> get playlists => _playlists;
   double get defaultSpeed => _defaultSpeed;
   bool get hideUnknownArtist => _hideUnknownArtist;
+  bool get offlineMetadataOnly => _offlineMetadataOnly;
   String? get organizerDestinationUri => _organizerDestinationUri;
   String? get organizerDestinationName => _organizerDestinationName;
   bool get organizerMoveMode => _organizerMoveMode;
@@ -1109,10 +1184,10 @@ class PlayerProvider extends ChangeNotifier {
       }
       var deleted = 0;
       if (report.ok && !report.cancelled && handledItems.isNotEmpty) {
-        // Пропущенные файлы тоже можно удалять: нативная часть сравнивает
-        // SHA-256, а не только имя и размер. Если подтверждение отменено,
-        // останутся и копии, и оригиналы.
+        // Пропущенные файлы тоже можно удалять только при подтверждённом URI
+        // и полном 64-символьном SHA-256 от нативной части.
         final handledTracks = handledItems
+            .where((item) => item.uri.isNotEmpty && item.sha256.length == 64)
             .map((item) => byId[item.id])
             .whereType<AudioTrack>()
             .toList(growable: false);
@@ -1261,6 +1336,7 @@ class PlayerProvider extends ChangeNotifier {
   /// удалением источника сверяем сохранённые путь/размер/дату, иначе можно
   /// удалить чужой файл, получивший тот же ID.
   bool _pendingMoveMatches(PendingMoveEntry entry, AudioTrack track) {
+    if (entry.uri != track.uri) return false;
     final savedPath = entry.path?.trim();
     final trackPath = track.data?.trim();
     if (savedPath != null &&
@@ -1281,25 +1357,47 @@ class PlayerProvider extends ChangeNotifier {
     return true;
   }
 
-  Future<void> _addPendingMoves(Iterable<AudioTrack> tracks) async {
-    final existing = _pendingMoves.map((entry) => entry.id).toSet();
-    for (final track in tracks) {
-      if (!existing.add(track.id)) continue;
-      _pendingMoves = <PendingMoveEntry>[
-        ..._pendingMoves,
+  Future<void> _addPendingMoves(
+    Map<AudioTrack, OrganizerCopyItem> copies,
+  ) async {
+    final ids = copies.keys.map((track) => track.id).toSet();
+    _pendingMoves = [
+      for (final entry in _pendingMoves)
+        if (!ids.contains(entry.id)) entry,
+      for (final MapEntry(key: track, value: copy) in copies.entries)
         PendingMoveEntry(
           id: track.id,
           uri: track.uri,
           size: track.size ?? 0,
           path: track.data,
           dateAdded: track.dateAdded,
+          copyUri: copy.uri,
+          sha256: copy.sha256,
         ),
-      ];
-    }
+    ];
     if (_pendingMoves.length > 4000) {
       _pendingMoves = _pendingMoves.sublist(_pendingMoves.length - 4000);
     }
     await _savePendingMoves();
+  }
+
+  Future<List<AudioTrack>> _verifyPendingMoves(List<AudioTrack> tracks) async {
+    final entries = {for (final entry in _pendingMoves) entry.id: entry};
+    final verified = await MediaOrganizerService.instance.verifyCopies([
+      for (final track in tracks)
+        {
+          'id': track.id,
+          'path': track.data,
+          'copyUri': entries[track.id]?.copyUri,
+          'sha256': entries[track.id]?.sha256,
+        },
+    ]);
+    final pending = _pendingMoves.toSet();
+    return [
+      for (final track in tracks)
+        if (verified.contains(track.id) && pending.contains(entries[track.id]))
+          track,
+    ];
   }
 
   Future<void> _removePendingMoves(Set<int> ids) async {
@@ -1389,14 +1487,16 @@ class PlayerProvider extends ChangeNotifier {
   ///
   /// Текущий трек не исключается: пользователь уже нажал «Подтвердить
   /// удаление», и удаление текущего корректно остановит воспроизведение.
-  Future<AutoOrganizerRun?> resolvePendingMoves() async {
+  Future<AutoOrganizerRun?> resolvePendingMoves({
+    bool skipCurrent = false,
+  }) async {
     if (_autoOrganizerRunning || _manualOrganizerRunning) return null;
     if (_autoOrganizer.mode != AutoOrganizerMode.move) return null;
     if (!systemDeleteConfirmationSupported) {
       return const AutoOrganizerRun(requested: 0, error: 'unsupported');
     }
 
-    final pendingTracks = _resolvePendingMoveTracks().toList(growable: false);
+    final pendingTracks = _resolvePendingMoveTracks();
     if (pendingTracks.isEmpty) {
       if (_pendingMoves.isNotEmpty) {
         return const AutoOrganizerRun(requested: 0, error: 'library_loading');
@@ -1405,11 +1505,31 @@ class PlayerProvider extends ChangeNotifier {
       await _savePendingMoves();
       return const AutoOrganizerRun(requested: 0);
     }
+    if (skipCurrent) {
+      pendingTracks.removeWhere((track) => track.id == currentTrack?.id);
+      if (pendingTracks.isEmpty) {
+        return AutoOrganizerRun(requested: 1, pending: _pendingMoves.length);
+      }
+    }
 
     _autoOrganizerRunning = true;
     _notify('autoOrganizerStart');
     try {
-      final deletedIds = await deleteTracksDetailed(pendingTracks);
+      final verified = await _verifyPendingMoves(pendingTracks);
+      if (skipCurrent) {
+        verified.removeWhere((track) => track.id == currentTrack?.id);
+      }
+      if (verified.isEmpty) {
+        return AutoOrganizerRun(
+          requested: pendingTracks.length,
+          pending: _pendingMoves.length,
+          error: 'copy_unverified',
+        );
+      }
+      final deletedIds = await deleteTracksDetailed(
+        verified,
+        record: !skipCurrent,
+      );
       await _removePendingMoves(deletedIds);
       final left = _pendingMoves.length;
       _autoMovePaused = left > 0;
@@ -1417,8 +1537,21 @@ class PlayerProvider extends ChangeNotifier {
         requested: pendingTracks.length,
         deleted: deletedIds.length,
         pending: left,
-        cancelled: deletedIds.length < pendingTracks.length,
+        failed: pendingTracks.length - verified.length,
+        cancelled: deletedIds.length < verified.length,
       );
+      if (skipCurrent) {
+        await _logMediaOperation(
+          MediaOperationKind.autoMove,
+          requested: summary.requested,
+          deleted: summary.deleted,
+          failed: summary.failed,
+          pending: summary.pending,
+          bytes: verified.fold<int>(0, (sum, track) => sum + (track.size ?? 0)),
+          destination: _organizerDestinationName,
+          cancelled: summary.cancelled,
+        );
+      }
       _autoOrganizer = _autoOrganizer.copyWith(
         lastRunAt: DateTime.now().millisecondsSinceEpoch,
         lastResult: summary.describe(),
@@ -1489,47 +1622,8 @@ class PlayerProvider extends ChangeNotifier {
     }
 
     final current = currentTrack;
-    if (settings.mode == AutoOrganizerMode.move) {
-      final pendingTracks = _resolvePendingMoveTracks()
-          .where((track) => track.id != current?.id)
-          .toList(growable: false);
-      if (pendingTracks.isNotEmpty) {
-        final deletedIds = await deleteTracksDetailed(
-          pendingTracks,
-          record: false,
-        );
-        await _removePendingMoves(deletedIds);
-        final left = _pendingMoves.length;
-        if (left > 0) _autoMovePaused = true;
-        final summary = AutoOrganizerRun(
-          requested: pendingTracks.length,
-          deleted: deletedIds.length,
-          pending: left,
-        );
-        await _logMediaOperation(
-          MediaOperationKind.autoMove,
-          automatic: !manual,
-          requested: pendingTracks.length,
-          deleted: deletedIds.length,
-          pending: left,
-          bytes: pendingTracks.fold<int>(
-            0,
-            (sum, track) => sum + (track.size ?? 0),
-          ),
-          destination: _organizerDestinationName,
-          cancelled: deletedIds.isEmpty && left > 0,
-        );
-        _autoOrganizer = _autoOrganizer.copyWith(
-          lastRunAt: DateTime.now().millisecondsSinceEpoch,
-          lastResult: summary.describe(),
-          lastCopied: 0,
-          lastSkipped: 0,
-          lastFailed: 0,
-        );
-        await _saveAutoOrganizerSettings();
-        _notify('autoOrganizerRun');
-        return summary;
-      }
+    if (settings.mode == AutoOrganizerMode.move && _pendingMoves.isNotEmpty) {
+      return resolvePendingMoves(skipCurrent: true);
     }
 
     final candidates = _allTracks.where((track) {
@@ -1577,14 +1671,22 @@ class PlayerProvider extends ChangeNotifier {
       );
       final byId = {for (final track in candidates) track.id: track};
       final handled = <int, AudioTrack>{};
+      final verifiedCopies = <AudioTrack, OrganizerCopyItem>{};
       for (final item in <OrganizerCopyItem>[
         ...report.copied,
         ...report.skipped,
       ]) {
         final track = byId[item.id];
-        if (track != null) handled[track.id] = track;
+        if (track != null) {
+          handled[track.id] = track;
+          if (item.uri.isNotEmpty && item.sha256.length == 64) {
+            verifiedCopies[track] = item;
+          }
+        }
       }
-      if (handled.isNotEmpty) {
+      if (settings.mode == AutoOrganizerMode.copy &&
+          destination == _organizerDestinationUri &&
+          handled.isNotEmpty) {
         _organizerLedger.addAll(
           handled.values.map(AutoOrganizerSettings.trackKey),
         );
@@ -1594,18 +1696,30 @@ class PlayerProvider extends ChangeNotifier {
       var deleted = 0;
       var pending = 0;
       if (settings.mode == AutoOrganizerMode.move &&
-          handled.isNotEmpty &&
+          _autoOrganizer.mode == AutoOrganizerMode.move &&
+          destination == _organizerDestinationUri &&
+          verifiedCopies.isNotEmpty &&
           !report.cancelled &&
           report.ok) {
-        final handledTracks = handled.values.toList(growable: false);
+        final handledTracks = verifiedCopies.keys.toList(growable: false);
         // Журнал ожидания сохраняем до диалога: если приложение будет убито
         // во время системного подтверждения, копии не потеряются. Сюда входят
         // и пропущенные файлы: их содержимое уже сверено по SHA-256.
-        await _addPendingMoves(handledTracks);
+        await _addPendingMoves(verifiedCopies);
+        if (_autoOrganizer.mode == AutoOrganizerMode.move &&
+            destination == _organizerDestinationUri) {
+          _organizerLedger.addAll(
+            handledTracks.map(AutoOrganizerSettings.trackKey),
+          );
+          await _organizerLedger.persist(_prefsStore);
+        }
         final canRequestDeletion = manual ||
             WidgetsBinding.instance.lifecycleState ==
                 AppLifecycleState.resumed;
-        if (canRequestDeletion) {
+        if (canRequestDeletion &&
+            _autoOrganizer.mode == AutoOrganizerMode.move &&
+            destination == _organizerDestinationUri &&
+            _pendingMoves.isNotEmpty) {
           final deletedIds = await deleteTracksDetailed(
             handledTracks,
             record: false,
@@ -1821,7 +1935,11 @@ class PlayerProvider extends ChangeNotifier {
       final wasCurrent = queueIndex == _currentIndex;
       final wasPlaying = _isPlaying;
       _playlist.removeAt(queueIndex);
-      _adjustShuffleOrderForRemove(queueIndex);
+      if (_originalPlaylist.isNotEmpty) {
+        _originalPlaylist = _originalPlaylist
+            .where((t) => t.id != deletedId)
+            .toList(growable: false);
+      }
 
       if (_playlist.isEmpty) {
         _repeatA = null;
@@ -2759,6 +2877,33 @@ class PlayerProvider extends ChangeNotifier {
     if (savedEqValue != null) {
       _equalizerPreset = savedEqValue;
     }
+    _equalizerEnabled = _readBool(prefs, 'eq_enabled', true);
+    _offlineMetadataOnly = _readBool(prefs, 'offline_metadata_only', false);
+    final savedNegGenres = _readString(prefs, 'genre_negative_cache');
+    if (savedNegGenres != null) {
+      try {
+        final decoded = jsonDecode(savedNegGenres);
+        if (decoded is List) {
+          _genreNegativeCache
+            ..clear()
+            ..addAll(decoded.whereType<num>().map((e) => e.toInt()));
+        }
+      } catch (_) {}
+    }
+    final savedCustomEq = _readString(prefs, 'eq_custom_gains');
+    if (savedCustomEq != null) {
+      try {
+        final decoded = jsonDecode(savedCustomEq);
+        if (decoded is List && decoded.isNotEmpty) {
+          _customEqGains = List<double>.generate(
+            10,
+            (i) => i < decoded.length && decoded[i] is num
+                ? (decoded[i] as num).toDouble().clamp(-12.0, 12.0)
+                : 0.0,
+          );
+        }
+      } catch (_) {}
+    }
 
     // Поздняя загрузка prefs: библиотека уже могла быть отсортирована
     // дефолтным порядком — пересортировываем и сбрасываем все кеши.
@@ -2992,6 +3137,13 @@ class PlayerProvider extends ChangeNotifier {
     _notify('setHideUnknownArtist');
   }
 
+  Future<void> setOfflineMetadataOnly(bool value) async {
+    if (_offlineMetadataOnly == value) return;
+    _offlineMetadataOnly = value;
+    await _prefsStore.setBool('offline_metadata_only', value);
+    _notify('setOfflineMetadataOnly');
+  }
+
   Future<void> setResumePlayback(bool value) async {
     _resumePlayback = value;
     await _prefsStore.setBool('resume_playback', value);
@@ -3203,6 +3355,11 @@ class PlayerProvider extends ChangeNotifier {
     _playlist = _playlist
         .map((track) => track.copyWith(isFavorite: isFavorite(track.id)))
         .toList();
+    if (_originalPlaylist.isNotEmpty) {
+      _originalPlaylist = _originalPlaylist
+          .map((track) => track.copyWith(isFavorite: isFavorite(track.id)))
+          .toList();
+    }
     final current = currentTrack;
     if (current != null) {
       _audioHandler?.setFavoriteState(isFavorite(current.id));
@@ -3257,6 +3414,11 @@ class PlayerProvider extends ChangeNotifier {
         .toList();
     _playlist =
         _playlist.map((t) => t.copyWith(isFavorite: isFavorite(t.id))).toList();
+    if (_originalPlaylist.isNotEmpty) {
+      _originalPlaylist = _originalPlaylist
+          .map((t) => t.copyWith(isFavorite: isFavorite(t.id)))
+          .toList();
+    }
   }
 
   List<AudioTrack> get favoriteTracks {
@@ -3677,7 +3839,9 @@ class PlayerProvider extends ChangeNotifier {
   // ─── Genre Cache (фоновая догрузка по названию) ─────────────────────
 
   Future<String?> fetchGenreForTrack(AudioTrack track) async {
+    if (_offlineMetadataOnly) return _genreCache[track.id];
     if (_genreCache.containsKey(track.id)) return _genreCache[track.id];
+    if (_genreNegativeCache.contains(track.id)) return null;
     if (_genreFetching.contains(track.id)) return null;
     _genreFetching.add(track.id);
     try {
@@ -3699,14 +3863,26 @@ class PlayerProvider extends ChangeNotifier {
           }
         }
       }
-      // iTunes пуст — фолбэк на MusicBrainz (теги записи).
+      // iTunes пуст — фолбэк на MusicBrainz (теги записи, не чаще 1 req/s).
       final mbGenre = await _genreFromMusicBrainz(track);
       if (mbGenre != null) return _storeGenre(track.id, mbGenre);
+      _rememberNegativeGenre(track.id);
     } catch (_) {
     } finally {
       _genreFetching.remove(track.id);
     }
     return null;
+  }
+
+  void _rememberNegativeGenre(int trackId) {
+    if (!_genreNegativeCache.add(trackId)) return;
+    if (_genreNegativeCache.length > 2000) {
+      _genreNegativeCache.remove(_genreNegativeCache.first);
+    }
+    _prefsStore.setString(
+      'genre_negative_cache',
+      jsonEncode(_genreNegativeCache.toList()),
+    );
   }
 
   String? _storeGenre(int trackId, String genre) {
@@ -3724,7 +3900,16 @@ class PlayerProvider extends ChangeNotifier {
   /// MusicBrainz: ищем запись, берём первый тег, маппящийся в таксономию.
   /// Нужен User-Agent, иначе сервер режет запросы.
   Future<String?> _genreFromMusicBrainz(AudioTrack track) async {
+    if (_offlineMetadataOnly) return null;
     try {
+      final last = _lastMusicBrainzCallAt;
+      if (last != null) {
+        final elapsedMs = DateTime.now().difference(last).inMilliseconds;
+        if (elapsedMs < 1100) {
+          await Future<void>.delayed(Duration(milliseconds: 1100 - elapsedMs));
+        }
+      }
+      _lastMusicBrainzCallAt = DateTime.now();
       final q = Uri.encodeQueryComponent(
         'artist:"${track.artist}" AND recording:"${track.title}"',
       );
@@ -3754,6 +3939,7 @@ class PlayerProvider extends ChangeNotifier {
     int batchSize = 12,
     bool force = false,
   }) async {
+    if (_offlineMetadataOnly) return;
     if (_genreBatchRunning) return;
     final now = DateTime.now();
     if (!force &&
@@ -3768,6 +3954,7 @@ class PlayerProvider extends ChangeNotifier {
           .where(
             (t) =>
                 !_genreCache.containsKey(t.id) &&
+                !_genreNegativeCache.contains(t.id) &&
                 !_genreFetching.contains(t.id),
           )
           .take(batchSize)
@@ -4210,6 +4397,237 @@ class PlayerProvider extends ChangeNotifier {
         .toList();
   }
 
+  // ─── Резервная копия профиля (JSON) ─────────────────────────────────
+  static const int profileBackupSchema = 1;
+
+  /// Собирает переносимый JSON-бэкап: избранное, плейлисты, история,
+  /// закладки, ручные жанры, снимки очереди и аудио-настройки.
+  /// Файлы музыки не входят — только пользовательские данные.
+  Map<String, dynamic> buildProfileBackup({Map<String, dynamic>? ui}) {
+    return <String, dynamic>{
+      'app': 'NeonWave',
+      'schema': profileBackupSchema,
+      'createdAt': DateTime.now().millisecondsSinceEpoch,
+      'favoriteIds': _favoriteIds.toList()..sort(),
+      'favoriteKeys': _favoriteKeys.toList()..sort(),
+      'playlists': _playlists.map((p) => p.toJson()).toList(),
+      'history': _historyRaw,
+      'bookmarks': _bookmarks.map((k, v) => MapEntry('$k', v)),
+      'manualGenre': _manualGenre.map((k, v) => MapEntry('$k', v)),
+      'queueSnapshots': _queueSnapshots.map((s) => s.toJson()).toList(),
+      'settings': <String, dynamic>{
+        'eqPreset': _equalizerPreset,
+        'eqEnabled': _equalizerEnabled,
+        'eqCustomGains': _customEqGains,
+        'xBoost': _xBoost,
+        'volume': _volume,
+        'defaultSpeed': _defaultSpeed,
+        'sortOrder': _sortOrder.name,
+        'repeatMode': _repeatMode.name,
+        'hideUnknownArtist': _hideUnknownArtist,
+        'offlineMetadataOnly': _offlineMetadataOnly,
+        'autoBalance': _autoBalance,
+      },
+      if (ui != null) 'ui': ui,
+    };
+  }
+
+  String exportProfileBackup({Map<String, dynamic>? ui}) =>
+      const JsonEncoder.withIndent('  ').convert(buildProfileBackup(ui: ui));
+
+  /// Восстанавливает профиль из JSON. Данные объединяются: существующие
+  /// плейлисты/избранное не удаляются. Возвращает сводку или бросает
+  /// [FormatException] для чужого/битого файла.
+  Future<ProfileImportResult> importProfileBackup(String raw) async {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } catch (_) {
+      throw const FormatException('Файл не является JSON');
+    }
+    if (decoded is! Map || decoded['app'] != 'NeonWave') {
+      throw const FormatException('Это не бэкап NeonWave');
+    }
+    final schema = (decoded['schema'] as num?)?.toInt() ?? 0;
+    if (schema < 1 || schema > profileBackupSchema) {
+      throw const FormatException('Неподдерживаемая версия бэкапа');
+    }
+
+    var favorites = 0;
+    final favIds = decoded['favoriteIds'];
+    if (favIds is List) {
+      for (final v in favIds) {
+        if (v is num && _favoriteIds.add(v.toInt())) favorites++;
+      }
+    }
+    final favKeys = decoded['favoriteKeys'];
+    if (favKeys is List) {
+      _favoriteKeys.addAll(favKeys.whereType<String>());
+    }
+    if (favorites > 0 || favKeys is List) {
+      _favoritesDirty = true;
+      if (_allTracks.isNotEmpty) _reconcileFavoriteMembership();
+      _refreshTrackFavoriteFlags();
+      await _saveFavorites();
+    }
+
+    var playlists = 0;
+    final rawPlaylists = decoded['playlists'];
+    if (rawPlaylists is List) {
+      final byId = {for (final p in _playlists) p.id: p};
+      final names = _playlists.map((p) => p.name.toLowerCase()).toSet();
+      for (final item in rawPlaylists) {
+        if (item is! Map) continue;
+        try {
+          final p = CustomPlaylist.fromJson(Map<String, dynamic>.from(item));
+          if (byId.containsKey(p.id) || names.contains(p.name.toLowerCase())) {
+            continue;
+          }
+          byId[p.id] = p;
+          names.add(p.name.toLowerCase());
+          playlists++;
+        } catch (_) {}
+      }
+      if (playlists > 0) {
+        _playlists = byId.values.toList();
+        _playlistTracksCache.clear();
+        _playlistsLoaded = true;
+        await _savePlaylists();
+      }
+    }
+
+    var history = 0;
+    final rawHistory = decoded['history'];
+    if (rawHistory is List) {
+      final seen = {for (final e in _historyRaw) '${e['id']}:${e['ts']}'};
+      for (final item in rawHistory) {
+        if (item is! Map) continue;
+        final id = item['id'];
+        final ts = item['ts'];
+        if (id is! num || ts is! num) continue;
+        if (seen.add('${id.toInt()}:${ts.toInt()}')) {
+          _historyRaw.add({'id': id.toInt(), 'ts': ts.toInt()});
+          history++;
+        }
+      }
+      if (history > 0) {
+        _historyRaw.sort((a, b) => (b['ts'] ?? 0).compareTo(a['ts'] ?? 0));
+        if (_historyRaw.length > 300) {
+          _historyRaw.removeRange(300, _historyRaw.length);
+        }
+        _historyLoaded = true;
+        _playCountsCache = null;
+        _persistHistory();
+      }
+    }
+
+    var bookmarks = 0;
+    final rawBookmarks = decoded['bookmarks'];
+    if (rawBookmarks is Map) {
+      rawBookmarks.forEach((key, value) {
+        final id = int.tryParse(key.toString());
+        if (id == null || value is! List) return;
+        final list = _bookmarks[id] ??= <int>[];
+        for (final ms in value.whereType<num>()) {
+          if (!list.contains(ms.toInt()) && list.length < 30) {
+            list.add(ms.toInt());
+            bookmarks++;
+          }
+        }
+        if (list.isEmpty) _bookmarks.remove(id);
+      });
+      if (bookmarks > 0) _persistBookmarks();
+    }
+
+    final rawGenres = decoded['manualGenre'];
+    if (rawGenres is Map && rawGenres.isNotEmpty) {
+      rawGenres.forEach((key, value) {
+        final id = int.tryParse(key.toString());
+        if (id != null && value is String && value.trim().isNotEmpty) {
+          _manualGenre.putIfAbsent(id, () => value.trim());
+        }
+      });
+      _prefsStore.setString(
+        'manual_genre',
+        jsonEncode(_manualGenre.map((k, v) => MapEntry('$k', v))),
+      );
+    }
+
+    final rawSnapshots = decoded['queueSnapshots'];
+    if (rawSnapshots is List) {
+      final names = _queueSnapshots.map((s) => s.name).toSet();
+      for (final item in rawSnapshots) {
+        if (item is! Map) continue;
+        try {
+          final s = QueueSnapshot.fromJson(Map<String, dynamic>.from(item));
+          if (names.add(s.name)) _queueSnapshots.add(s);
+        } catch (_) {}
+      }
+      if (_queueSnapshots.length > 20) {
+        _queueSnapshots.removeRange(20, _queueSnapshots.length);
+      }
+      _persistSnapshots();
+    }
+
+    final settings = decoded['settings'];
+    if (settings is Map) {
+      final gains = settings['eqCustomGains'];
+      if (gains is List) {
+        _customEqGains = List<double>.generate(
+          10,
+          (i) => i < gains.length && gains[i] is num
+              ? (gains[i] as num).toDouble().clamp(-12.0, 12.0)
+              : 0.0,
+        );
+        _prefsStore.setString('eq_custom_gains', jsonEncode(_customEqGains));
+      }
+      final preset = settings['eqPreset'];
+      if (preset is String && preset.isNotEmpty) {
+        _equalizerPreset = preset;
+        _prefsStore.setString('eq_preset', preset);
+      }
+      final eqOn = settings['eqEnabled'];
+      if (eqOn is bool) {
+        _equalizerEnabled = eqOn;
+        _prefsStore.setBool('eq_enabled', eqOn);
+      }
+      unawaited(_applyEqualizerPreset(_equalizerPreset, force: true));
+      final boost = settings['xBoost'];
+      if (boost is bool && boost != _xBoost) toggleXBoost();
+      final speed = settings['defaultSpeed'];
+      if (speed is num && speed >= 0.5 && speed <= 2.0) {
+        await setDefaultSpeed(speed.toDouble());
+      }
+      final hide = settings['hideUnknownArtist'];
+      if (hide is bool) await setHideUnknownArtist(hide);
+      final offline = settings['offlineMetadataOnly'];
+      if (offline is bool) await setOfflineMetadataOnly(offline);
+      final balance = settings['autoBalance'];
+      if (balance is bool) await setAutoBalance(balance);
+      final sort = settings['sortOrder'];
+      if (sort is String) {
+        for (final o in SortOrder.values) {
+          if (o.name == sort) sortOrder = o;
+        }
+      }
+    }
+
+    _invalidateDerivedCaches();
+    _invalidateSmartCaches();
+    _invalidateCategoryCache();
+    _notifyMediaBrowseChanged();
+    _notify('importProfileBackup');
+    return ProfileImportResult(
+      favorites: favorites,
+      playlists: playlists,
+      history: history,
+      bookmarks: bookmarks,
+      ui: decoded['ui'] is Map
+          ? Map<String, dynamic>.from(decoded['ui'] as Map)
+          : null,
+    );
+  }
+
   int get totalPlays => _historyRaw.length;
 
   Duration get totalListeningTime {
@@ -4277,6 +4695,22 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   List<int>? _weekdayCache;
+  List<int>? _hourlyCache;
+
+  /// Активность по 24 часам суток (0..23) — для почасового графика в Music DNA (F5).
+  List<int> get playsByHour {
+    final cached = _hourlyCache;
+    if (cached != null) return cached;
+    final hours = List<int>.filled(24, 0);
+    for (final e in _historyRaw) {
+      final ts = e['ts'];
+      if (ts == null) continue;
+      final h = DateTime.fromMillisecondsSinceEpoch(ts).hour;
+      if (h >= 0 && h < 24) hours[h]++;
+    }
+    _hourlyCache = hours;
+    return hours;
+  }
 
   /// Топ жанров по прослушиваниям (взвешено историей, не библиотекой).
   List<({String genre, int plays})> topGenres({int limit = 6}) {
@@ -4404,6 +4838,9 @@ class PlayerProvider extends ChangeNotifier {
       if (more.isEmpty) return;
       _radioUsedIds.addAll(more.map((t) => t.id));
       _playlist = [..._playlist, ...more];
+      if (_originalPlaylist.isNotEmpty) {
+        _originalPlaylist = [..._originalPlaylist, ...more];
+      }
       // Через _rebuildPlaylist: он под гардом вернёт нативный плеер
       // на текущий трек/позицию. Без этого setAudioSources сбрасывает
       // нативный индекс в 0 — играет трек №1, а UI показывает старый.
@@ -4669,6 +5106,7 @@ class PlayerProvider extends ChangeNotifier {
     _uniqueTracksCache = null;
     _timeProfileCache = null;
     _weekdayCache = null;
+    _hourlyCache = null;
     _topGenresCache.clear();
   }
 
@@ -4894,6 +5332,7 @@ class PlayerProvider extends ChangeNotifier {
       duration: (r['duration'] as int?) ?? 0,
       size: r['size'] as int?,
       dateAdded: r['dateAdded'] as int?,
+      dateModified: r['dateModified'] as int?,
       data: r['data'] as String?,
       albumId: r['albumId'] as int?,
       isFavorite: isFavorite(id),
@@ -4964,6 +5403,7 @@ class PlayerProvider extends ChangeNotifier {
           x.duration != y.duration ||
           x.size != y.size ||
           x.dateAdded != y.dateAdded ||
+          x.dateModified != y.dateModified ||
           x.data != y.data ||
           x.albumId != y.albumId ||
           x.isFavorite != y.isFavorite) {
@@ -5016,14 +5456,21 @@ class PlayerProvider extends ChangeNotifier {
     }
     if (initial.isEmpty) return;
 
-    _playlist = initial;
+    if (_shuffleMode && initial.length > 1) {
+      _originalPlaylist = List<AudioTrack>.of(initial);
+      final order = buildShuffleOrder(initial.length, 0);
+      _playlist = [for (final i in order) initial[i]];
+    } else {
+      _originalPlaylist = const [];
+      _playlist = initial;
+    }
     _finishIgnoredTrackId = null;
     _switchingSource = true;
     try {
       await _buildNativeSlice(0, force: true);
       _currentIndex = 0;
       _lastEventIndex = 0;
-      final knownMs = initial[0].duration;
+      final knownMs = _playlist[0].duration;
       if (knownMs > 0) {
         _duration = Duration(milliseconds: knownMs);
       }
@@ -5050,6 +5497,43 @@ class PlayerProvider extends ChangeNotifier {
     } else {
       await playFromPlaylist([track], 0);
     }
+  }
+
+  /// Запускает [track] и перематывает на [position] после готовности источника,
+  /// чтобы стартовый seek(0) в [playAt] не сбрасывал закладку в 0:00.
+  Future<void> playTrackAtPosition(AudioTrack track, Duration position) async {
+    if (currentTrack?.id == track.id) {
+      await seek(position);
+      if (!_isPlaying) {
+        await togglePlay();
+      }
+      return;
+    }
+    await playTrack(track);
+    await seek(position);
+  }
+
+  /// Включает режим перемешивания и сразу запускает коллекцию в случайном
+  /// порядке, сохраняя исходный список в [_originalPlaylist] для возврата.
+  Future<void> playShuffled(
+    List<AudioTrack> tracks, {
+    int? startIndex,
+    math.Random? random,
+  }) async {
+    if (tracks.isEmpty) return;
+    final rng = random ?? math.Random();
+    final picked =
+        (startIndex != null && startIndex >= 0 && startIndex < tracks.length)
+            ? startIndex
+            : (tracks.length > 1 ? rng.nextInt(tracks.length) : 0);
+    if (!_shuffleMode) {
+      _shuffleMode = true;
+      _shuffleTouched = true;
+      _prefsStore.setBool('shuffle_mode', true);
+      _rescue?.set('shuffle_mode', true);
+      _audioHandler?.setShuffleState(true);
+    }
+    await playFromPlaylist(tracks, picked);
   }
 
   int _urlCounter = 0;
@@ -5129,10 +5613,25 @@ class PlayerProvider extends ChangeNotifier {
     if (tracks.isEmpty || startIndex < 0 || startIndex >= tracks.length) {
       return;
     }
-    var sameList = _playlist.length == tracks.length;
+    final shouldShuffle =
+        _shuffleMode && !radio && tracks.length > 1 && !tracks[startIndex].isLive;
+    final List<AudioTrack> effectiveTracks;
+    final int effectiveStart;
+    if (shouldShuffle) {
+      _originalPlaylist = List<AudioTrack>.of(tracks);
+      final order = buildShuffleOrder(tracks.length, startIndex);
+      effectiveTracks = [for (final i in order) tracks[i]];
+      effectiveStart = 0;
+    } else {
+      if (!_shuffleMode) _originalPlaylist = const [];
+      effectiveTracks = tracks;
+      effectiveStart = startIndex;
+    }
+
+    var sameList = !shouldShuffle && _playlist.length == effectiveTracks.length;
     if (sameList) {
       for (var i = 0; i < _playlist.length; i++) {
-        if (_playlist[i].id != tracks[i].id) {
+        if (_playlist[i].id != effectiveTracks[i].id) {
           sameList = false;
           break;
         }
@@ -5140,7 +5639,7 @@ class PlayerProvider extends ChangeNotifier {
     }
     _radioMode = radio;
     if (!radio) _radioUsedIds.clear();
-    if (!tracks[startIndex].isLive) {
+    if (!effectiveTracks[effectiveStart].isLive) {
       _livePlaybackWanted = false;
       _liveRetryTimer?.cancel();
       _liveRetryAttempts = 0;
@@ -5153,28 +5652,31 @@ class PlayerProvider extends ChangeNotifier {
     _switchingSource = true;
     try {
       if (!sameList) {
-        _playlist = List<AudioTrack>.from(tracks);
+        _playlist = List<AudioTrack>.from(effectiveTracks);
         _finishIgnoredTrackId = null;
-        // B1: новый состав очереди — порядок shuffle пересобираем.
-        if (_shuffleMode) _rebuildShuffleOrder();
+        _shuffleOrder = const [];
+        _shufflePos = -1;
         _persistQueueSnapshot();
-        if (!tracks[startIndex].isLive) {
-          _prefsStore.setInt('last_index', startIndex);
-          _prefsStore.setInt('last_track_id', tracks[startIndex].id); // D1
+        if (!effectiveTracks[effectiveStart].isLive) {
+          _prefsStore.setInt('last_index', effectiveStart);
+          _prefsStore.setInt(
+            'last_track_id',
+            effectiveTracks[effectiveStart].id,
+          ); // D1
         }
         // Только окно вокруг старта: маршалинг ~81 трека вместо тысяч.
-        await _buildNativeSlice(startIndex, force: true);
-        _syncAudioHandlerQueue(currentProviderIndex: startIndex);
+        await _buildNativeSlice(effectiveStart, force: true);
+        _syncAudioHandlerQueue(currentProviderIndex: effectiveStart);
       }
 
       // Оптимистичный индекс: UI сразу показывает выбранный трек,
       // без «мигания» первым элементом (событие index=0 подавлено).
-      _currentIndex = startIndex;
-      _lastEventIndex = startIndex;
-      _lastHistoryTrackId = tracks[startIndex].id;
+      _currentIndex = effectiveStart;
+      _lastEventIndex = effectiveStart;
+      _lastHistoryTrackId = effectiveTracks[effectiveStart].id;
       _notify('playUrl');
 
-      await playAt(startIndex);
+      await playAt(effectiveStart);
     } finally {
       _switchingSource = false;
     }
@@ -5302,24 +5804,43 @@ class PlayerProvider extends ChangeNotifier {
       _recordSkip(cur.id);
     }
 
-    if (_shuffleMode) {
-      await _playNextShuffled();
-      return;
-    }
-
-    final nextIndex = _currentIndex + 1;
+    final nextIndex = currentIndex + 1;
     if (nextIndex >= _playlist.length) {
       if (_radioMode) {
         // R2: guard — двойной next на конце очереди не должен запускать
         // два параллельных _extendRadio (иначе дубли треков в очереди).
         if (_radioExtending) return;
         await _extendRadio();
-        if (_currentIndex + 1 < _playlist.length) {
-          await playAt(_currentIndex + 1);
+        if (currentIndex + 1 < _playlist.length) {
+          await playAt(currentIndex + 1);
           return;
         }
       }
       if (_repeatMode == PlayerRepeatMode.all) {
+        if (_shuffleMode && _playlist.length > 1) {
+          final lastId = cur?.id;
+          final base = _originalPlaylist.isNotEmpty
+              ? _restoreOriginalOrder()
+              : List<AudioTrack>.of(_playlist);
+          final nextRound = List<AudioTrack>.of(base)..shuffle();
+          if (nextRound.length > 1 &&
+              lastId != null &&
+              nextRound.first.id == lastId) {
+            final tmp = nextRound[0];
+            nextRound[0] = nextRound[1];
+            nextRound[1] = tmp;
+          }
+          _playlist = nextRound;
+          _currentIndex = 0;
+          _persistQueueSnapshot();
+          _switchingSource = true;
+          try {
+            await _buildNativeSlice(0, force: true);
+            _syncAudioHandlerQueue(currentProviderIndex: 0);
+          } finally {
+            _switchingSource = false;
+          }
+        }
         await playAt(0);
       } else {
         await _audioPlayer.pause();
@@ -5341,21 +5862,9 @@ class PlayerProvider extends ChangeNotifier {
 
     // L5: previous() — навигация, а не «не понравилось»: skip-статистика
     // не считается (она влияет на DJ-очередь и должна отражать только next()).
-
-    // B1: в shuffle «назад» идём по порядку текущего раунда, а не по индексу.
-    if (_shuffleMode && _shufflePos > 0) {
-      final back = _shufflePos - 1;
-      if (back < _shuffleOrder.length) {
-        final idx = _shuffleOrder[back];
-        if (idx >= 0 && idx < _playlist.length) {
-          _shufflePos = back;
-          await playAt(idx);
-          return;
-        }
-      }
-    }
-
-    final prevIndex = _currentIndex - 1;
+    // Так как при включённом shuffle сам [_playlist] переставлен в реальном
+    // порядке раунда, шаг назад — это просто соседний индекс `currentIndex - 1`.
+    final prevIndex = currentIndex - 1;
     if (prevIndex < 0) {
       await _audioPlayer.seek(Duration.zero);
     } else {
@@ -5363,70 +5872,101 @@ class PlayerProvider extends ChangeNotifier {
     }
   }
 
-  /// B1: новый раунд shuffle. Порядок — перестановка индексов очереди
-  /// (Fisher–Yates, см. [buildShuffleOrder]); текущий трек ставим первым,
-  /// чтобы включение shuffle во время игры не переключало трек принудительно.
-  void _rebuildShuffleOrder() {
-    final n = _playlist.length;
-    _shuffleOrder = buildShuffleOrder(n, _currentIndex);
-    _shufflePos = _shuffleOrder.isEmpty ? -1 : 0;
-  }
-
-  /// Корректировка порядка shuffle при вставке `count` треков на позицию
-  /// `index` (играть следующими / добавление в конец): индексы >= index
-  /// сдвигаются вверх, позиция курсора [_shufflePos] остаётся на месте.
-  void _adjustShuffleOrderForInsert(int index, int count) {
-    if (!_shuffleMode || _shuffleOrder.isEmpty || count <= 0) return;
-    for (var p = 0; p < _shuffleOrder.length; p++) {
-      if (_shuffleOrder[p] >= index) _shuffleOrder[p] += count;
+  /// Восстанавливает неперемешанный порядок очереди из [_originalPlaylist],
+  /// учитывая треки, которые были удалены или добавлены за время shuffle.
+  List<AudioTrack> _restoreOriginalOrder() {
+    if (_originalPlaylist.isEmpty) return List<AudioTrack>.of(_playlist);
+    final counts = <int, int>{};
+    final latestById = <int, AudioTrack>{};
+    for (final t in _playlist) {
+      counts[t.id] = (counts[t.id] ?? 0) + 1;
+      latestById[t.id] = t;
     }
-  }
-
-  /// Корректировка порядка shuffle при удалении трека с позиции `index`:
-  /// сам элемент выкидывается из раунда, индексы после него сдвигаются вниз.
-  /// Если удалили «следующий к проигрыванию», курсор остаётся на той же
-  /// позиции раунда (теперь указывает на последующий трек).
-  void _adjustShuffleOrderForRemove(int index) {
-    if (!_shuffleMode || _shuffleOrder.isEmpty) return;
-    var p = _shuffleOrder.indexOf(index);
-    if (p >= 0) {
-      _shuffleOrder.removeAt(p);
-      if (p < _shufflePos) _shufflePos -= 1;
-      if (_shufflePos >= _shuffleOrder.length) {
-        _shufflePos = _shuffleOrder.length - 1;
+    final restored = <AudioTrack>[];
+    for (final orig in _originalPlaylist) {
+      final left = counts[orig.id] ?? 0;
+      if (left > 0) {
+        restored.add(latestById[orig.id] ?? orig);
+        counts[orig.id] = left - 1;
       }
     }
-    for (var i = 0; i < _shuffleOrder.length; i++) {
-      if (_shuffleOrder[i] > index) _shuffleOrder[i] -= 1;
+    for (final t in _playlist) {
+      final left = counts[t.id] ?? 0;
+      if (left > 0) {
+        restored.add(t);
+        counts[t.id] = left - 1;
+      }
     }
+    return restored;
   }
 
-  /// Следующий трек в порядке shuffle: раунд проигрывается целиком,
+  /// Бесшовно обновляет нативное окно just_audio вокруг текущего трека
+  /// после перестановки [_playlist] (включение/выключение shuffle),
+  /// не перезапуская и не прерывая играющий источник.
+  Future<void> _reconcileNativeWindowAroundCurrent({
+    required int oldNativeLocal,
+    required int moveSeq,
+  }) async {
+    _switchingSource = true;
+    try {
+      final len = _playlist.length;
+      if (len == 0 ||
+          _currentIndex < 0 ||
+          _currentIndex >= len ||
+          _nativeLength <= 0 ||
+          oldNativeLocal < 0 ||
+          oldNativeLocal >= _nativeLength) {
+        await _rebuildPlaylist();
+        return;
+      }
+      final center = _currentIndex;
+      const span = _windowRadius * 2 + 1;
+      var start = center - _windowRadius;
+      if (start < 0) start = 0;
+      var end = start + span;
+      if (end > len) {
+        end = len;
+        start = math.max(0, end - span);
+      }
 
-  /// Следующий трек в порядке shuffle: раунд проигрывается целиком,
-  /// затем строится новый (B1 — раньше был случайный индекс по модулю).
-  Future<void> _playNextShuffled() async {
-    final n = _playlist.length;
-    if (n == 0) return;
-    if (n == 1) {
-      await playAt(0);
-      return;
+      if (oldNativeLocal + 1 < _nativeLength) {
+        await _audioPlayer.removeAudioSourceRange(
+          oldNativeLocal + 1,
+          _nativeLength,
+        );
+      }
+      if (oldNativeLocal > 0) {
+        await _audioPlayer.removeAudioSourceRange(0, oldNativeLocal);
+      }
+      if (center > start) {
+        await _audioPlayer.insertAudioSources(
+          0,
+          _playlist
+              .sublist(start, center)
+              .map((t) => AudioSource.uri(Uri.parse(t.uri)))
+              .toList(),
+        );
+      }
+      if (end > center + 1) {
+        await _audioPlayer.insertAudioSources(
+          (center - start) + 1,
+          _playlist
+              .sublist(center + 1, end)
+              .map((t) => AudioSource.uri(Uri.parse(t.uri)))
+              .toList(),
+        );
+      }
+      _nativeOffset = start;
+      _nativeLength = end - start;
+      _lastEventIndex = _currentIndex;
+      _syncAudioHandlerQueue(currentProviderIndex: _currentIndex);
+    } catch (_) {
+      await _rebuildPlaylist();
+    } finally {
+      _lastEventIndex = _currentIndex;
+      _switchingSource = false;
+      if (moveSeq == _queueMoveSeq) _queueMoving = false;
     }
-    // Порядок мог устареть (очередь изменилась) — пересобираем.
-    if (_shufflePos < 0 || _shuffleOrder.length != n) _rebuildShuffleOrder();
-    if (_shufflePos + 1 >= _shuffleOrder.length) {
-      _rebuildShuffleOrder(); // раунд проигран — начинаем новый
-    }
-    final pos = _shufflePos + 1;
-    var idx = pos < _shuffleOrder.length ? _shuffleOrder[pos] : -1;
-    if (idx < 0 || idx >= n) {
-      _rebuildShuffleOrder();
-      idx = _shuffleOrder.length > 1 ? _shuffleOrder[1] : 0;
-      await playAt(idx);
-      return;
-    }
-    _shufflePos = pos;
-    await playAt(idx);
   }
 
   /// B2: синхронизирует нативный режим повтора с [_repeatMode].
@@ -5480,6 +6020,11 @@ class PlayerProvider extends ChangeNotifier {
       _playlist = _playlist
           .where((track) => track.id != finishId)
           .toList(growable: false);
+      if (_originalPlaylist.isNotEmpty) {
+        _originalPlaylist = _originalPlaylist
+            .where((track) => track.id != finishId)
+            .toList(growable: false);
+      }
       _position = Duration.zero;
       if (_playlist.isEmpty) {
         _currentIndex = -1;
@@ -5501,7 +6046,6 @@ class PlayerProvider extends ChangeNotifier {
       }
       _currentIndex = 0;
       _duration = Duration(milliseconds: _playlist.first.duration);
-      if (_shuffleMode) _rebuildShuffleOrder();
       await _rebuildPlaylist();
       _notify('ignoreRulesQueue');
       return;
@@ -5538,21 +6082,138 @@ class PlayerProvider extends ChangeNotifier {
     WidgetService.playerChanged(this);
   }
 
-  /// Установка состояния (не тогглинг) — для системных команд MediaSession.
-  Future<void> applyShuffle(bool on) async {
+  /// Установка состояния (не тогглинг) — для системных команд MediaSession
+  /// и переключения режима смешанной очереди.
+  ///
+  /// При включении физически переставляет [_playlist] (играющий трек встаёт
+  /// первым, остальные перемешиваются по Фишеру–Йетсу, исходный порядок
+  /// сохраняется в [_originalPlaylist]) и бесшовно обновляет нативное окно
+  /// вокруг текущего трека без сброса позиции воспроизведения.
+  Future<void> applyShuffle(bool on, {math.Random? random}) async {
     if (_shuffleMode == on) return;
+    final oldCurIdx = currentIndex;
+    final oldTrack = currentTrack;
+    final liveNative = _audioPlayer.currentIndex;
+    final oldNativeLocal = (liveNative != null &&
+            liveNative >= 0 &&
+            liveNative < _nativeLength)
+        ? liveNative
+        : (oldCurIdx - _nativeOffset);
+
     _shuffleMode = on;
     _shuffleTouched = true;
-    if (on) {
-      _rebuildShuffleOrder();
-    } else {
-      _shuffleOrder = const [];
-      _shufflePos = -1;
+    _shuffleOrder = const [];
+    _shufflePos = -1;
+
+    var queueChanged = false;
+    if (_playlist.length > 1 && !(oldTrack?.isLive ?? false)) {
+      if (on) {
+        _originalPlaylist = List<AudioTrack>.of(_playlist);
+        final cur = (oldCurIdx >= 0 && oldCurIdx < _playlist.length)
+            ? oldCurIdx
+            : -1;
+        final order = buildShuffleOrder(_playlist.length, cur, random: random);
+        _playlist = [for (final i in order) _originalPlaylist[i]];
+        if (cur >= 0) {
+          _currentIndex = 0;
+        }
+        queueChanged = true;
+      } else {
+        final restored = _restoreOriginalOrder();
+        _originalPlaylist = const [];
+        if (restored.isNotEmpty) {
+          final newIdx = oldTrack == null
+              ? -1
+              : restored.indexWhere((t) => t.id == oldTrack.id);
+          _playlist = restored;
+          _currentIndex = newIdx >= 0 ? newIdx : 0;
+          queueChanged = true;
+        }
+      }
+    } else if (!on) {
+      _originalPlaylist = const [];
     }
+
     _prefsStore.setBool('shuffle_mode', on);
     _rescue?.set('shuffle_mode', on);
     _audioHandler?.setShuffleState(on);
+
+    if (!queueChanged) {
+      _notify('applyShuffle');
+      WidgetService.playerChanged(this);
+      return;
+    }
+
+    _queueMoving = true;
+    final moveSeq = ++_queueMoveSeq;
+    _persistQueueSnapshot();
     _notify('applyShuffle');
+    WidgetService.playerChanged(this);
+
+    await _reconcileNativeWindowAroundCurrent(
+      oldNativeLocal: oldNativeLocal,
+      moveSeq: moveSeq,
+    );
+  }
+
+  /// Перемешивает текущую очередь заново (включая shuffle, если он был выкл),
+  /// оставляя текущий трек первым и не прерывая его воспроизведение.
+  Future<void> reshuffleQueue({math.Random? random}) async {
+    if (!_shuffleMode) {
+      await applyShuffle(true, random: random);
+      return;
+    }
+    if (_playlist.length <= 1 || isLiveStream) return;
+    final oldCurIdx = currentIndex;
+    final liveNative = _audioPlayer.currentIndex;
+    final oldNativeLocal = (liveNative != null &&
+            liveNative >= 0 &&
+            liveNative < _nativeLength)
+        ? liveNative
+        : (oldCurIdx - _nativeOffset);
+
+    if (_originalPlaylist.isEmpty) {
+      _originalPlaylist = List<AudioTrack>.of(_playlist);
+    }
+    final cur =
+        (oldCurIdx >= 0 && oldCurIdx < _playlist.length) ? oldCurIdx : -1;
+    final snapshot = List<AudioTrack>.of(_playlist);
+    final order = buildShuffleOrder(snapshot.length, cur, random: random);
+    _playlist = [for (final i in order) snapshot[i]];
+    if (cur >= 0) _currentIndex = 0;
+
+    _queueMoving = true;
+    final moveSeq = ++_queueMoveSeq;
+    _persistQueueSnapshot();
+    _notify('reshuffleQueue');
+    WidgetService.playerChanged(this);
+
+    await _reconcileNativeWindowAroundCurrent(
+      oldNativeLocal: oldNativeLocal,
+      moveSeq: moveSeq,
+    );
+  }
+
+  /// Полностью очищает очередь воспроизведения и останавливает плеер.
+  Future<void> clearQueue() async {
+    if (_playlist.isEmpty) return;
+    _playlist = [];
+    _originalPlaylist = const [];
+    _shuffleOrder = const [];
+    _shufflePos = -1;
+    _finishIgnoredTrackId = null;
+    _radioMode = false;
+    _radioUsedIds.clear();
+    _repeatA = null;
+    _repeatB = null;
+    _currentIndex = -1;
+    _lastEventIndex = -1;
+    _isPlaying = false;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    positionTick.value = Duration.zero;
+    await _rebuildPlaylist();
+    _notify('clearQueue');
     WidgetService.playerChanged(this);
   }
 
@@ -5570,19 +6231,7 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   void toggleShuffle() {
-    _shuffleMode = !_shuffleMode;
-    _shuffleTouched = true;
-    if (_shuffleMode) {
-      _rebuildShuffleOrder();
-    } else {
-      _shuffleOrder = const [];
-      _shufflePos = -1;
-    }
-    _prefsStore.setBool('shuffle_mode', _shuffleMode);
-    _rescue?.set('shuffle_mode', _shuffleMode);
-    _audioHandler?.setShuffleState(_shuffleMode);
-    _notify('toggleShuffle');
-    WidgetService.playerChanged(this);
+    unawaited(applyShuffle(!_shuffleMode));
   }
 
   Future<void> setSpeed(double speed) async {
@@ -5874,11 +6523,11 @@ class PlayerProvider extends ChangeNotifier {
       await playFromPlaylist(tracks, 0);
       return;
     }
-    final insertIndex = _currentIndex + 1;
+    final insertIndex = (_currentIndex + 1).clamp(0, _playlist.length);
     _playlist.insertAll(insertIndex, tracks);
-    // Shuffle-раунд должен узнать о новых индексах, иначе «следующий»
-    // после вставки может указывать на чужой трек (сдвиг индексов).
-    _adjustShuffleOrderForInsert(insertIndex, tracks.length);
+    if (_originalPlaylist.isNotEmpty) {
+      _originalPlaylist = [..._originalPlaylist, ...tracks];
+    }
 
     // FIX: вставляем источники в нативный плеер без перезапуска текущего трека.
     // Раньше вызывался _rebuildPlaylist(), который делает setAudioSources(force:true)
@@ -6030,8 +6679,15 @@ class PlayerProvider extends ChangeNotifier {
     // Текущий трек удалён — окно пересобираем и переходим к следующему.
     if (index == _currentIndex) {
       final wasPlaying = _isPlaying;
+      final removedId = _playlist[index].id;
       _playlist.removeAt(index);
-      _adjustShuffleOrderForRemove(index);
+      if (_originalPlaylist.isNotEmpty) {
+        final origIdx = _originalPlaylist.indexWhere((t) => t.id == removedId);
+        if (origIdx >= 0) {
+          _originalPlaylist = List<AudioTrack>.of(_originalPlaylist)
+            ..removeAt(origIdx);
+        }
+      }
       _repeatA = null;
       _repeatB = null;
       if (_playlist.isEmpty) {
@@ -6064,8 +6720,15 @@ class PlayerProvider extends ChangeNotifier {
       return;
     }
 
+    final removedId = _playlist[index].id;
     _playlist.removeAt(index);
-    _adjustShuffleOrderForRemove(index);
+    if (_originalPlaylist.isNotEmpty) {
+      final origIdx = _originalPlaylist.indexWhere((t) => t.id == removedId);
+      if (origIdx >= 0) {
+        _originalPlaylist = List<AudioTrack>.of(_originalPlaylist)
+          ..removeAt(origIdx);
+      }
+    }
 
     // B3: удаление «не текущего» трека — БЕЗ пересборки окна
     // (setAudioSources + seek давали слышимый разрыв). Правим нативную
@@ -6191,33 +6854,99 @@ class PlayerProvider extends ChangeNotifier {
 
   String? _lastEqApplied;
 
-  Future<void> _applyEqualizerPreset(String name) async {
+  String _eqSignature(String name) {
+    final custom = name == customEqPresetName
+        ? _customEqGains.map((v) => v.toStringAsFixed(1)).join(',')
+        : '';
+    return '$_equalizerEnabled|$name|$custom';
+  }
+
+  Future<void> _applyEqualizerPreset(String name, {bool force = false}) async {
     // Kill-switch сухого тракта + гейт повторного применения
     // (10 setGain подряд на каждый ready давали щелчок в начале трека).
     if (debugNoAudioEffects) return;
-    if (name == _lastEqApplied) return;
-    _lastEqApplied = name;
+    final sig = _eqSignature(name);
+    if (!force && sig == _lastEqApplied) return;
+    _lastEqApplied = sig;
     try {
-      final gains = _eqPresetGains[name] ??
-          _eqPresetGains['Flat (Стандарт)'] ??
-          const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-      final params = await _equalizer.parameters;
+      if (!_equalizerEnabled) {
+        await _equalizer
+            .setEnabled(false)
+            .timeout(const Duration(seconds: 2));
+        return;
+      }
+      final gains = name == customEqPresetName
+          ? _customEqGains
+          : (_eqPresetGains[name] ??
+              _eqPresetGains['Flat (Стандарт)'] ??
+              const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+      final params =
+          await _equalizer.parameters.timeout(const Duration(seconds: 2));
       final bands = params.bands;
       final target = _resampleGains(gains, bands.length);
       for (var i = 0; i < bands.length; i++) {
         final clamped =
             target[i].clamp(params.minDecibels, params.maxDecibels).toDouble();
-        await bands[i].setGain(clamped);
+        await bands[i]
+            .setGain(clamped)
+            .timeout(const Duration(seconds: 2));
       }
-      await _equalizer.setEnabled(true);
+      await _equalizer.setEnabled(true).timeout(const Duration(seconds: 2));
     } catch (_) {}
   }
 
   void setEqualizerPreset(String name) {
     _equalizerPreset = name;
+    if (!_equalizerEnabled) {
+      _equalizerEnabled = true;
+      _prefsStore.setBool('eq_enabled', true);
+    }
     _prefsStore.setString('eq_preset', name);
-    _applyEqualizerPreset(name);
+    unawaited(_applyEqualizerPreset(name));
     _notify('setEqualizerPreset');
+  }
+
+  Future<void> setEqualizerEnabled(bool enabled) async {
+    if (_equalizerEnabled == enabled) return;
+    _equalizerEnabled = enabled;
+    _prefsStore.setBool('eq_enabled', enabled);
+    unawaited(_applyEqualizerPreset(_equalizerPreset, force: true));
+    _notify('setEqualizerEnabled');
+  }
+
+  /// Мгновенное применение одной полосы во время перетаскивания ползунка
+  /// (без лишней записи в SharedPreferences и глобального notify на каждый пиксель).
+  Future<void> previewCustomEqualizerBand(int bandIndex, double gainDb) async {
+    if (bandIndex < 0 || bandIndex >= _customEqGains.length) return;
+    final updated = List<double>.of(_customEqGains);
+    updated[bandIndex] = gainDb.clamp(-12.0, 12.0);
+    _customEqGains = updated;
+    _equalizerPreset = customEqPresetName;
+    if (_equalizerEnabled) {
+      unawaited(_applyEqualizerPreset(customEqPresetName, force: true));
+    }
+  }
+
+  /// Сохраняет все 10 полос пользовательского пресета «Свой (Custom)» и включает EQ.
+  Future<void> setCustomEqualizerGains(List<double> gains) async {
+    _customEqGains = List<double>.generate(
+      10,
+      (i) => i < gains.length ? gains[i].clamp(-12.0, 12.0) : 0.0,
+    );
+    _equalizerPreset = customEqPresetName;
+    if (!_equalizerEnabled) {
+      _equalizerEnabled = true;
+      _prefsStore.setBool('eq_enabled', true);
+    }
+    _prefsStore.setString('eq_preset', customEqPresetName);
+    _prefsStore.setString(
+      'eq_custom_gains',
+      jsonEncode(
+        _customEqGains.map((v) => double.parse(v.toStringAsFixed(1))).toList(),
+      ),
+    );
+    unawaited(_applyEqualizerPreset(customEqPresetName, force: true));
+    _notify('setCustomEqualizerGains');
   }
 
   void toggleXBoost() {
@@ -6276,6 +7005,7 @@ class PlayerProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _mediaStoreRefreshTimer?.cancel();
     _autoOrganizerTimer?.cancel();
     _mediaStoreSubscription?.cancel();
@@ -6307,6 +7037,7 @@ Map<dynamic, dynamic> _songToRaw(SongModel song) => {
       'duration': song.duration,
       'size': song.size,
       'dateAdded': song.dateAdded,
+      'dateModified': song.dateModified,
       'data': song.data,
       'albumId': song.albumId,
     };

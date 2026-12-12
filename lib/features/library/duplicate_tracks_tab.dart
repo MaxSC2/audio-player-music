@@ -299,6 +299,7 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
             track.duration,
             track.size,
             track.dateAdded,
+            track.dateModified,
             track.uri,
             track.data,
           ),
@@ -2192,6 +2193,40 @@ class _DuplicateTracksTabState extends State<DuplicateTracksTab>
 
     setState(() => _deleting = true);
     try {
+      if (!reviewSelected && !acousticSelected) {
+        final groups = _report?.exactGroups ?? const <ExactDuplicateGroup>[];
+        final ids = selected.map((track) => track.id).toSet();
+        final verified = await verifyExactDuplicateSelection(
+          groups: groups,
+          selectedIds: ids,
+          hasher: _hashService.hashTrack,
+        );
+        if (!mounted) return;
+        if (!verified) {
+          final cache = _cache;
+          for (final group in groups) {
+            if (group.tracks.any((track) => ids.contains(track.id))) {
+              for (final track in group.tracks) {
+                cache?.remove(track);
+              }
+            }
+          }
+          setState(() {
+            _deleting = false;
+            _report = null;
+            _reportEpoch = null;
+            _scheduledEpoch = null;
+            _selectedIds.clear();
+          });
+          showNeonSnack(
+            context,
+            'Копии изменились или недоступны. Медиатека проверяется заново.',
+            icon: Icons.info_outline_rounded,
+            accent: AppTheme.accentAmber,
+          );
+          return;
+        }
+      }
       final deletedIds = await player.deleteTracksDetailed(selected);
       if (!mounted) return;
       setState(() {

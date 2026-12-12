@@ -12,6 +12,7 @@ class AcousticFingerprintEntry {
     required this.durationMs,
     required this.size,
     required this.dateAdded,
+    this.dateModified,
     required this.savedAt,
     this.algorithm = 1,
   });
@@ -21,6 +22,7 @@ class AcousticFingerprintEntry {
   final int durationMs;
   final int size;
   final int dateAdded;
+  final int? dateModified;
   final int savedAt;
   final int algorithm;
 
@@ -37,6 +39,7 @@ class AcousticFingerprintEntry {
         'durationMs': durationMs,
         'size': size,
         'dateAdded': dateAdded,
+        'dateModified': dateModified,
         'savedAt': savedAt,
         'algorithm': algorithm,
       };
@@ -54,6 +57,7 @@ class AcousticFingerprintEntry {
       durationMs: (source['durationMs'] as num?)?.toInt() ?? 0,
       size: (source['size'] as num?)?.toInt() ?? 0,
       dateAdded: (source['dateAdded'] as num?)?.toInt() ?? 0,
+      dateModified: (source['dateModified'] as num?)?.toInt(),
       savedAt: (source['savedAt'] as num?)?.toInt() ?? 0,
       algorithm: (source['algorithm'] as num?)?.toInt() ?? 1,
     );
